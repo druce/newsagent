@@ -164,7 +164,7 @@ def _apply_issue(sid: str, db_path: str, now: datetime, no_images: bool) -> None
         path, img_stats, stamped = apply_edit(
             run_dir, db_path, _OUT, now=now, images=not no_images,
             batches=ISSUE_BATCHES, results=ISSUE_RESULTS,
-            window_start_iso=meta["window_start_iso"], cut=cut, merge_notes=False)
+            window_start_iso=meta["window_start_iso"], cut=cut, merge_notes=True)
     except ValueError as exc:
         raise click.ClickException(str(exc))
     _echo_render(path, result, img_stats)
@@ -172,7 +172,8 @@ def _apply_issue(sid: str, db_path: str, now: datetime, no_images: bool) -> None
     click.echo(f"Published: stamped {stamped['stamped']}, released {stamped['released']}, "
                f"embedded {stamped['embedded']}.")
     click.echo(f"Cut by MMR: {len(cut)}")
-    for note in result.get("notes") or []:
+    _, dupe_notes = merge_duplicates(run_dir, result)
+    for note in (result.get("notes") or []) + dupe_notes:
         click.echo(f"  note: {note}")
     for w in warnings:
         click.echo(f"  warning: {w}")

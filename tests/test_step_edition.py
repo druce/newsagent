@@ -47,41 +47,44 @@ def _prepare(db, *extra):
     return res, res.output.split()[1]
 
 
-def _complete_select(db, sid, pa_id):
+def _complete_select(db, sid, *pa_ids):
     st = NewsletterAgentState(session_id=sid, db_path=db).load_latest_from_db()
     st.newsletter_section_data = [{
-        "cat": "Chips", "headline": "Chip news", "link": "https://a.com/1",
-        "site_name": "Example", "rating": 5.0, "summary": "- a", "id": 0,
-        "pa_id": pa_id, "short_summary": "Short"}]
+        "cat": "Chips", "headline": "Chip news", "link": f"https://a.com/{p}",
+        "site_name": "Example", "rating": 5.0, "summary": "- a", "id": n,
+        "pa_id": p, "short_summary": "Short"} for n, p in enumerate(pa_ids)]
     for s in ("cluster", "select"):
         st.start_step(s)
         st.complete_step(s)
     st.save_checkpoint("select")
 
 
-def _item(i):
-    return {"id": i, "kicker": "Chip shot", "summary": "A fact.", "source": "Example",
+def _item(i, kicker="Chip shot"):
+    return {"id": i, "kicker": kicker, "summary": "A fact.", "source": "Example",
             "alt_kickers": ["a", "b", "c"]}
 
 
 _LOOP = {"iterations": 1, "scores": [6.0, 8.5], "feedbacks": ["f", "g"], "accepted": True}
 
 
-def _through_drafts(db, env):
-    """prepare → select complete → prepare-drafts → draft result → apply-drafts."""
-    a = _insert(db, url="https://a.com/1")
+def _through_drafts(db, env, n=1):
+    """prepare → select complete → prepare-drafts → draft result → apply-drafts.
+
+    The n rows share title + short_summary, so the stub embeddings make every pair a
+    cosine-1.00 duplicate."""
+    ids = [_insert(db, url=f"https://a.com/{k}") for k in range(1, n + 1)]
     _, sid = _prepare(db)
-    _complete_select(db, sid, a)
+    _complete_select(db, sid, *ids)
     r = CliRunner()
     assert r.invoke(step.cli, ["--prepare-drafts", sid, "--db", db]).exit_code == 0
     rd = env / "runs" / sid / "edition-draft-results"
     rd.mkdir()
     (rd / "batch-000.json").write_text(json.dumps(
         {"cat": "Chips", "title": "Chip shot", "title_alts": ["x", "y", "z"],
-         "items": [_item(a)], **_LOOP}))
+         "items": [_item(i, f"Kicker {i}") for i in ids], **_LOOP}))
     res = r.invoke(step.cli, ["--apply-drafts", sid, "--db", db])
     assert res.exit_code == 0, res.output
-    return a, sid, res
+    return (ids[0] if n == 1 else ids), sid, res
 
 
 def test_prepare_prints_session_and_writes_edition_json(tmp_db, env):
@@ -162,6 +165,26 @@ def test_apply_edit_prints_published_and_cut_lines(tmp_db, env):
     with sqlite3.connect(tmp_db) as conn:
         assert conn.execute("SELECT published_at FROM published_articles WHERE id=?",
                             (a,)).fetchone()[0] is not None
+
+
+def test_apply_drafts_and_edit_render_duplicate_notes(tmp_db, env):
+    (a, b), sid, res = _through_drafts(tmp_db, env, n=2)
+    assert "1 possible duplicate pair(s)." in res.output
+    assert f"duplicate? ids [{a}, {b}]: cosine 1.00 (AI / AI)" in res.output
+    rd = env / "runs" / sid / "edition-issue-results"
+    rd.mkdir()
+    (rd / "batch-000.json").write_text(json.dumps(
+        {"subtitle": "Sub", "subtitle_alts": list("abcde"), "notes": [],
+         "clusters": [{"cat": "Chips", "title": "Chip shot", "title_alts": ["x", "y", "z"],
+                       "items": [_item(a, "Board stiff"), _item(b, "Jen and done")]}],
+         **_LOOP}))
+    res = CliRunner().invoke(step.cli, ["--apply-edit", sid, "--db", tmp_db, "--no-images"])
+    assert res.exit_code == 0, res.output
+    assert ('note: possible duplicates: "Board stiff" / "Jen and done" '
+            '(cosine 1.00 (AI / AI))') in res.output
+    md = (env / "out" / "latest-edition.md").read_text()
+    assert '- Possible duplicate: "Jen and done" (cosine 1.00 (AI / AI))' in md
+    assert '- Possible duplicate: "Board stiff" (cosine 1.00 (AI / AI))' in md
 
 
 def test_apply_edit_without_result(tmp_db, env):

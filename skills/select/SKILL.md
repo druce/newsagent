@@ -36,6 +36,10 @@ holds ≤50 noise headlines (`id`, `title`, `short_summary`) plus the
 self-contained `system_prompt`, `user_prompt`, and `output_schema` for
 `extract_noise_clusters`.
 
+If there is no HDBSCAN noise, it prints `No noise headlines; skipping repechage.`
+and writes no batches: dispatch nothing and go straight to Round 2
+(`--prepare-consolidate` then proceeds with zero repechage proposals).
+
 Dispatch one Opus subagent per batch (all in parallel in ONE parent
 message). Each subagent must:
 

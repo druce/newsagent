@@ -604,3 +604,50 @@ def test_no_record_skips_published_articles(tmp_db, monkeypatch, tmp_path):
     assert "Skipped published_articles (--no-record)." in result.output
     with sqlite3.connect(tmp_db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM published_articles").fetchone()[0] == 0
+
+
+def test_prepare_consolidate_without_noise_skips_repechage(tmp_db, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    headlines = [
+        {"title": f"h{i}", "url": f"u{i}", "summary": "s", "short_summary": "ss",
+         "cluster_id": i % 2, "cluster_name": ["X", "Y"][i % 2],
+         "embedding": [1.0, float(i)], "rating": 1.0}
+        for i in range(4)
+    ]
+    _seed_state(tmp_db, session_id="s_nonoise", headlines=headlines)
+    from lib.steps.select import cli as select_cli
+    runner = CliRunner()
+    result = runner.invoke(select_cli, [
+        "--db", tmp_db, "--session", "s_nonoise", "--prepare-repechage",
+    ])
+    assert result.exit_code == 0, result.output
+    assert "No noise headlines; skipping repechage." in result.output
+    result = runner.invoke(select_cli, [
+        "--db", tmp_db, "--session", "s_nonoise", "--prepare-consolidate",
+    ])
+    assert result.exit_code == 0, result.output
+    assert "No noise headlines; skipping repechage." in result.output
+    payload = json.loads(
+        Path("runs/s_nonoise/select-consolidate-batches/batch-000.json").read_text())
+    assert sorted(c["name"] for c in payload["clusters"]) == ["X", "Y"]
+
+
+def test_edition_session_never_records(tmp_db, monkeypatch, tmp_path):
+    import sqlite3
+    monkeypatch.chdir(tmp_path)
+    sid = "edition-2026-11-29-09-00-00"
+    _seed_state(tmp_db, session_id=sid)
+    rdir = Path(f"runs/{sid}/select-reassign-results")
+    rdir.mkdir(parents=True)
+    (rdir / "batch-000.json").write_text(json.dumps(
+        {"assignments": [{"id": str(i), "assignment": "AI"} for i in range(10)]}))
+    monkeypatch.setattr("lib.steps.select.embed_texts",
+                        lambda texts: [[0.0] * 8 for _ in texts])
+    from lib.steps.select import cli as select_cli
+    result = CliRunner().invoke(select_cli, [
+        "--db", tmp_db, "--session", sid, "--apply-results", f"runs/{sid}", "--k", "5",
+    ])
+    assert result.exit_code == 0, result.output
+    assert "Skipped published_articles (--no-record)." in result.output
+    with sqlite3.connect(tmp_db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM published_articles").fetchone()[0] == 0

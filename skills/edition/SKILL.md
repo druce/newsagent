@@ -31,14 +31,19 @@ Pass both through to `--prepare`.
 - Dispatch ALL agents of a round in ONE message (one Agent call per batch). Never say
   "dispatching" without the Agent calls in that same message. Wait for every agent of
   the round to return before the next command.
-- Every agent: `subagent_type: "general-purpose"`, `model: "opus"`, with the prompt
-  template below. Agents use only Read, Write and `tools/check_batch.py`.
+- Every agent: `subagent_type: "general-purpose"`, `model: "opus"` (except select's
+  reassign round: `model: "haiku"`), with the prompt template below. Agents use only Read,
+  Write and `tools/check_batch.py`.
 - Never run any step in-process with `--engine`, and never run `select` or `cluster`
   without one of the prepare/apply flags shown (that is classic mode, which calls an
   engine in-process). Don't use ScheduleWakeup; rely on the agent completion
   notifications.
 - Every `select` call carries `--k 75 --no-record`. `--no-record` keeps select from
-  rewriting the curated `published_articles` rows (session, cat, selected).
+  rewriting the curated `published_articles` rows (session, cat, selected); select also
+  forces it for any `edition-` session.
+- Ignore the `Then run:`, `Next:` and `Dispatch …` hints that `cluster` and `select`
+  print (they omit `--k 75 --no-record` and name other models). Use this skill's
+  commands and models.
 
 ## Agent prompt template
 
@@ -114,8 +119,8 @@ Round 1, repechage (mines HDBSCAN noise for new themes):
 
 One agent per printed batch, all in ONE message (`description: "Edition repechage NNN"`),
 `select-repechage-batches/batch-NNN.json` → `select-repechage-results/batch-NNN.json`.
-If it prints zero batches (no HDBSCAN noise), stop and tell the user: consolidate needs at
-least one repechage result.
+If it prints `No noise headlines; skipping repechage.` (zero batches), dispatch nothing and
+go straight to Round 2.
 
 Round 2, consolidate:
 
@@ -133,7 +138,8 @@ Round 3, reassign:
 ```
 
 One agent per printed batch, all in ONE message (`description: "Edition reassign NNN"`),
-`select-reassign-batches/batch-NNN.json` → `select-reassign-results/batch-NNN.json`.
+`select-reassign-batches/batch-NNN.json` → `select-reassign-results/batch-NNN.json`. This
+round uses `model: "haiku"`, as in the regular pipeline; every other round is Opus.
 
 Apply (global MMR top-75, pinned stories first; writes `runs/SID/mmr-cut.json`):
 
@@ -163,7 +169,8 @@ runs the write → critique → improve loop described in its batch header. Then
 Prints `Applied N sections (M items), D possible duplicate pair(s).`, any
 `duplicate?` pairs, and the issue batch path. If it lists batches that are not ready
 (exit 1), re-dispatch only those agents and apply again. Duplicates are only flagged;
-both stories stay in the issue.
+both stories stay in the issue, and Step 6 marks each with `- Possible duplicate: "<other
+kicker>" (cosine …)`.
 
 ## Step 5: the whole-issue edit
 
@@ -198,7 +205,8 @@ Report to the user:
 
 Editor notes are plain bullet lines, `- Label: text`: `Alt subtitles`, `Stories` (item
 count), `Note` and `Cut by MMR` (with the cut headlines) under the subtitle, `Alt titles`
-under each heading, and `No image`, `Alt kickers`, `Flag` with each item. They go into the
+under each heading, and `No image`, `Alt kickers`, `Flag`, `Possible duplicate` with each
+item. They go into the
 beehiiv draft as bulleted lists, so the editor reads them there and deletes them before
 sending.
 

@@ -66,6 +66,8 @@ _OTHER_LABEL = "Other"
 
 _REPECHAGE_BATCHES_SUBDIR = "select-repechage-batches"
 _REPECHAGE_RESULTS_SUBDIR = "select-repechage-results"
+_NO_NOISE_MSG = "No noise headlines; skipping repechage."
+_EDITION_PREFIX = "edition-"
 _CONSOLIDATE_BATCHES_SUBDIR = "select-consolidate-batches"
 _CONSOLIDATE_RESULTS_SUBDIR = "select-consolidate-results"
 _REASSIGN_BATCHES_SUBDIR = "select-reassign-batches"
@@ -244,8 +246,13 @@ def _prepare_consolidate_batch(
     session_id: str, state: NewsletterAgentState,
 ) -> Optional[Path]:
     runs_dir = _ensure_runs_dir(session_id)
-    repechage_results_dir = runs_dir / _REPECHAGE_RESULTS_SUBDIR
-    proposed, _unclustered, problems = _load_repechage_results(repechage_results_dir)
+    if not _noise_headlines(state):
+        # Phase A had nothing to mine, so there are no repechage results to read.
+        click.echo(_NO_NOISE_MSG)
+        proposed, problems = [], []
+    else:
+        proposed, _unclustered, problems = _load_repechage_results(
+            runs_dir / _REPECHAGE_RESULTS_SUBDIR)
     if problems:
         raise click.ClickException(
             "Cannot prepare consolidate batch — repechage results have problems:\n  - "
@@ -703,12 +710,19 @@ def cli(
     state = NewsletterAgentState(session_id=session_id, db_path=db_path).load_latest_from_db()
     if state is None:
         raise click.ClickException(f"No state found for session {session_id}")
+    # A synthetic edition session holds curated rows; recording would rewrite them.
+    no_record = no_record or session_id.startswith(_EDITION_PREFIX)
 
     # ── --prepare-repechage ───────────────────────────────────────────
     if prepare_repechage:
         state.start_step("select")
         state.save_checkpoint("select")
         paths = _prepare_repechage_batches(session_id, state, repechage_batch_size)
+        if not paths:
+            click.echo(_NO_NOISE_MSG)
+            click.echo(f"Next: python -m lib.steps.select --session {session_id} "
+                       "--prepare-consolidate")
+            return
         click.echo(f"Phase A: prepared {len(paths)} repechage batch(es).")
         for p in paths:
             click.echo(f"  {p}")
