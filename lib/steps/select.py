@@ -467,8 +467,29 @@ def _apply_reassignments_and_mmr(
 
     embs = _ensure_embeddings(state, indices)
     relevance = [float(state.headline_data[i].get("rating", 0.0)) for i in indices]
-    selected_local = mmr_select(embs, relevance, k=top_k, lambda_=mmr_lambda)
+    pinned = [i for i in indices if state.headline_data[i].get("pinned")]
+    if len(pinned) >= top_k:
+        click.echo(f"{len(pinned)} pinned stories ≥ k={top_k}; keeping all pinned",
+                   err=True)
+    selected_local = mmr_select(
+        embs, relevance, k=top_k, lambda_=mmr_lambda, initial=pinned or None,
+    )
     selected = [indices[j] for j in selected_local]
+
+    chosen = set(selected)
+    cut = [
+        {
+            "idx": i,
+            "pa_id": state.headline_data[i].get("pa_id"),
+            "title": state.headline_data[i].get("title", ""),
+            "cat": state.headline_data[i].get("cluster_name") or _OTHER_LABEL,
+            "rating": state.headline_data[i].get("rating", 0.0),
+        }
+        for i in indices if i not in chosen
+    ]
+    cut_dir = Path("runs") / state.session_id
+    cut_dir.mkdir(parents=True, exist_ok=True)
+    (cut_dir / "mmr-cut.json").write_text(json.dumps(cut, indent=2))
 
     sections: list[dict] = []
     per_section: dict[str, int] = defaultdict(int)
@@ -483,6 +504,8 @@ def _apply_reassignments_and_mmr(
             "rating": h.get("rating", 0.0),
             "summary": h.get("summary", ""),
             "id": idx,
+            "pa_id": h.get("pa_id"),
+            "short_summary": h.get("short_summary"),
         })
         per_section[label] += 1
     state.newsletter_section_data = sections
@@ -602,6 +625,14 @@ def _record_published(state: NewsletterAgentState, session_id: str, db_path: str
         click.echo(f"Warning: could not record published_articles: {exc}", err=True)
 
 
+def _maybe_record(state: NewsletterAgentState, session_id: str, db_path: str,
+                  no_record: bool) -> None:
+    if no_record:
+        click.echo("Skipped published_articles (--no-record).")
+    else:
+        _record_published(state, session_id, db_path)
+
+
 def _write_select_report(
     session_id: str, n_selected: int, per_section: dict[str, int],
     n_final_names: int, top_k: int, mmr_lambda: float,
@@ -637,6 +668,8 @@ def _write_select_report(
               help="Phase C: write reassign batches from consolidate result")
 @click.option("--apply-results", "apply_results_dir", default=None,
               help="Phase D+E: read reassign results, run global MMR, write sections")
+@click.option("--no-record", "no_record", is_flag=True,
+              help="Do not write published_articles (synthetic/edition sessions)")
 @click.option("--repechage-batch-size", type=int, default=_DEFAULT_REPECHAGE_BATCH,
               show_default=True)
 @click.option("--reassign-batch-size", type=int, default=_DEFAULT_REASSIGN_BATCH,
@@ -652,6 +685,7 @@ def cli(
     prepare_consolidate: bool,
     prepare_reassign: bool,
     apply_results_dir: Optional[str],
+    no_record: bool,
     repechage_batch_size: int,
     reassign_batch_size: int,
 ) -> None:
@@ -739,7 +773,7 @@ def cli(
             message=f"{n_selected} headlines across {len(per_section)} sections",
         )
         state.save_checkpoint("select")
-        _record_published(state, session_id, db_path)
+        _maybe_record(state, session_id, db_path, no_record)
         _write_select_report(
             session_id, n_selected, per_section, len(_final_names), top_k, mmr_lambda,
         )
@@ -764,7 +798,7 @@ def cli(
         message=f"{n_selected} headlines across {len(per_section)} sections",
     )
     state.save_checkpoint("select")
-    _record_published(state, session_id, db_path)
+    _maybe_record(state, session_id, db_path, no_record)
     _write_select_report(
         session_id, n_selected, per_section, len(final_names), top_k, mmr_lambda,
     )

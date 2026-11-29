@@ -512,3 +512,95 @@ def test_select_recording_failure_does_not_fail_select(tmp_db, monkeypatch, tmp_
     assert "could not record" in result.output
     state = NewsletterAgentState(session_id="s_boom", db_path=tmp_db).load_latest_from_db()
     assert len(state.newsletter_section_data) == 5
+
+
+# ---------------------------------------------------------------------------
+# Pinned headlines, mmr-cut.json, --no-record
+# ---------------------------------------------------------------------------
+
+def _pin_headlines(pinned: bool) -> list:
+    embs = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]]
+    ratings = [5.0, 4.0, 3.0, 2.0, 0.1]
+    hs = []
+    for i in range(5):
+        h = {
+            "id": i, "title": f"T{i}", "url": f"https://x.com/{i}",
+            "summary": f"sum {i}", "short_summary": f"s{i}",
+            "embedding": embs[i], "rating": ratings[i], "pa_id": 100 + i,
+        }
+        if pinned and i == 4:
+            h["pinned"] = True
+        hs.append(h)
+    return hs
+
+
+def test_pinned_never_cut(tmp_db, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    state = _seed_state(tmp_db, session_id="s_pin", headlines=_pin_headlines(True))
+    from lib.steps.select import _apply_reassignments_and_mmr
+    n, _ = _apply_reassignments_and_mmr(state, {}, 2, 0.7)
+    ids = [s["id"] for s in state.newsletter_section_data]
+    assert 4 in ids
+    assert len(ids) == 2 == n
+    by_id = {s["id"]: s for s in state.newsletter_section_data}
+    assert by_id[4]["pa_id"] == 104 and by_id[4]["short_summary"] == "s4"
+
+
+def test_pinned_exceeding_k_keeps_all(tmp_db, monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    hs = _pin_headlines(True)
+    for h in hs[:3]:
+        h["pinned"] = True
+    state = _seed_state(tmp_db, session_id="s_pin3", headlines=hs)
+    from lib.steps.select import _apply_reassignments_and_mmr
+    n, _ = _apply_reassignments_and_mmr(state, {}, 2, 0.7)
+    assert n == 4
+    assert "4 pinned stories ≥ k=2; keeping all pinned" in capsys.readouterr().err
+
+
+def test_apply_mmr_without_pins_unchanged(tmp_db, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    hs = _pin_headlines(False)
+    state = _seed_state(tmp_db, session_id="s_nopin", headlines=hs)
+    from lib.mmr import mmr_select
+    expected = mmr_select([h["embedding"] for h in hs],
+                          [h["rating"] for h in hs], k=2, lambda_=0.7)
+    from lib.steps.select import _apply_reassignments_and_mmr
+    _apply_reassignments_and_mmr(state, {}, 2, 0.7)
+    assert [s["id"] for s in state.newsletter_section_data] == expected
+
+
+def test_mmr_cut_json_lists_unselected(tmp_db, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    state = _seed_state(tmp_db, session_id="s_cut", headlines=_pin_headlines(True))
+    from lib.steps.select import _apply_reassignments_and_mmr
+    _apply_reassignments_and_mmr(state, {"0": "Alpha"}, 2, 0.7)
+    sel = {s["id"] for s in state.newsletter_section_data}
+    cut = json.loads((Path("runs") / "s_cut" / "mmr-cut.json").read_text())
+    assert {c["idx"] for c in cut} == set(range(5)) - sel
+    assert len(cut) == 3
+    row = cut[0]
+    assert set(row) == {"idx", "pa_id", "title", "cat", "rating"}
+    assert row["pa_id"] == 100 + row["idx"]
+    assert row["title"] == f"T{row['idx']}"
+
+
+def test_no_record_skips_published_articles(tmp_db, monkeypatch, tmp_path):
+    import sqlite3
+    monkeypatch.chdir(tmp_path)
+    _seed_state(tmp_db, session_id="s_norec")
+    rdir = Path("runs/s_norec/select-reassign-results")
+    rdir.mkdir(parents=True)
+    (rdir / "batch-000.json").write_text(json.dumps(
+        {"assignments": [{"id": str(i), "assignment": "AI"} for i in range(10)]}))
+    monkeypatch.setattr("lib.steps.select.embed_texts",
+                        lambda texts: [[0.0] * 8 for _ in texts])
+    from lib.steps.select import cli as select_cli
+    result = CliRunner().invoke(select_cli, [
+        "--db", tmp_db, "--session", "s_norec", "--apply-results", "runs/s_norec",
+        "--k", "5", "--no-record",
+    ])
+    assert result.exit_code == 0, result.output
+    assert "Skipped published_articles (--no-record)." in result.output
+    with sqlite3.connect(tmp_db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM published_articles").fetchone()[0] == 0
