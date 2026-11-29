@@ -122,7 +122,7 @@ def _setup_run(tmp_path, tmp_db, results):
 
 def test_apply_drafts_reports_unready_batch(tmp_path, tmp_db):
     _setup_run(tmp_path, tmp_db, {"batch-000.json": _result([11, 12])})
-    sections, problems = apply_drafts(tmp_path, tmp_db)
+    sections, problems, _ = apply_drafts(tmp_path, tmp_db)
     assert sections == [] and len(problems) == 1
     assert "batch-001" in problems[0]
     assert not (tmp_path / "sections.json").exists()
@@ -139,10 +139,12 @@ def test_apply_drafts_writes_sections_and_duplicates(tmp_path, tmp_db, monkeypat
         return [[0.9, 0.1]] * len(texts)  # id 13 only; cosine with [1,0] ~ 0.99
 
     monkeypatch.setattr(ed, "embed_texts", fake_embed)
-    sections, problems = apply_drafts(tmp_path, tmp_db)
-    assert problems == [] and [s["cat"] for s in sections] == ["Chips", "Other"]
+    sections, problems, warnings = apply_drafts(tmp_path, tmp_db)
+    assert warnings == [] and problems == [] and [s["cat"] for s in sections] == ["Chips", "Other"]
     assert sections[0]["title"] == "Chip shot" and sections[0]["title_alts"] == ["x", "y", "z"]
     assert json.loads((tmp_path / "sections.json").read_text()) == sections
+    assert {it["id"]: it["facts"] for s in sections for it in s["items"]} == {
+        11: "S11", 12: "S12", 13: "S13"}
     assert calls == [["T13\nS13"]]  # only the NULL embedding is computed
     dups = json.loads((tmp_path / "merge.json").read_text())["duplicates"]
     # 11 and 12 are identical (1.0); 13 is ~0.99 to both
@@ -169,3 +171,13 @@ def test_check_batch_routes_edition_draft(tmp_path):
     (rd / "batch-000.json").write_text(json.dumps(_result([11])))
     bad = run()
     assert bad.returncode == 1 and "missing" in bad.stdout
+
+
+def test_apply_drafts_surfaces_warnings(tmp_path, tmp_db, monkeypatch):
+    _setup_run(tmp_path, tmp_db, {
+        "batch-000.json": _result([11, 12], accepted=False),
+        "batch-001.json": _result([13], cat="Other")})
+    monkeypatch.setattr(ed, "embed_texts", lambda t: [[0.0, 1.0]] * len(t))
+    _, problems, warnings = apply_drafts(tmp_path, tmp_db)
+    assert problems == []
+    assert warnings == ["batch-000: critic never accepted the final draft"]

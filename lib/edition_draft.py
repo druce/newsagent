@@ -189,11 +189,14 @@ def _load_rows(db_path: str, ids: list[int]) -> list[dict]:
     return rows
 
 
-def apply_drafts(run_dir: Path, db_path: str) -> tuple[list[dict], list[str]]:
-    """Validate every draft result; on success write sections.json and merge.json."""
+def apply_drafts(run_dir: Path, db_path: str) -> tuple[list[dict], list[str], list[str]]:
+    """Validate every draft result; on success write sections.json and merge.json.
+
+    Returns (sections, problems, warnings); warnings are prefixed with the batch name."""
     run_dir = Path(run_dir)
     sections: list[dict] = []
     problems: list[str] = []
+    warnings: list[str] = []
     for meta_path in sorted((run_dir / DRAFT_BATCHES).glob("batch-*.json")):
         batch = json.loads(meta_path.read_text())
         res_path = run_dir / DRAFT_RESULTS / meta_path.name
@@ -205,15 +208,21 @@ def apply_drafts(run_dir: Path, db_path: str) -> tuple[list[dict], list[str]]:
         except json.JSONDecodeError as exc:
             problems.append(f"{meta_path.stem}: invalid JSON: {exc}")
             continue
-        errors, _ = validate_draft(result, batch)
+        errors, warns = validate_draft(result, batch)
+        warnings += [f"{meta_path.stem}: {w}" for w in warns]
         if errors:
             problems.append(f"{meta_path.stem}: " + "; ".join(errors))
             continue
         sections.append(EditionSection.model_validate(result).model_dump())
     if problems:
-        return [], problems
-    (run_dir / "sections.json").write_text(json.dumps(sections, indent=1))
+        return [], problems, warnings
     ids = [it["id"] for s in sections for it in s["items"]]
-    dups = duplicate_shortlist(_load_rows(db_path, ids))
+    rows = _load_rows(db_path, ids)
+    facts = {r["id"]: r["short_summary"] or "" for r in rows}
+    for sec in sections:
+        for it in sec["items"]:
+            it["facts"] = facts.get(it["id"], "")
+    (run_dir / "sections.json").write_text(json.dumps(sections, indent=1))
+    dups = duplicate_shortlist(rows)
     (run_dir / "merge.json").write_text(json.dumps({"duplicates": dups}, indent=1))
-    return sections, []
+    return sections, [], warnings
