@@ -5,6 +5,12 @@ description: Rebuild the published_articles cross-day dedup store from past sess
 
 # newsagent:backfill-published
 
+> **Warning: outdated meaning of "published".** This skill stamps `published_at` from
+> `send`'s `newsletters` times. "Published" now means "ran in an edition", which `send`
+> no longer tracks. To correct `published_at` history, use
+> `.venv/bin/python -m lib.steps.edition --rebuild-published` (dry run; `--yes` to write)
+> instead.
+
 Reconstructs `published_articles` — the store `crossdedupe` compares today's
 candidates against — for sessions that already went out.
 

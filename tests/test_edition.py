@@ -309,27 +309,27 @@ def test_cli_end_to_end(tmp_db, tmp_path, monkeypatch):
     monkeypatch.setattr(step, "_OUT", tmp_path / "out")
     r = CliRunner()
 
-    res = r.invoke(step.cli, ["--prepare-sections", "--since", SINCE, "--db", tmp_db])
+    res = r.invoke(step.cli, ["--legacy-prepare-sections", "--since", SINCE, "--db", tmp_db])
     assert res.exit_code == 0, res.output
     run = res.output.split()[1]
     assert run.startswith("edition-") and "1 sections" in res.output
 
     # not ready yet → exit 1 with the batch named
-    res = r.invoke(step.cli, ["--apply-sections", run])
+    res = r.invoke(step.cli, ["--legacy-apply-sections", run])
     assert res.exit_code == 1 and "batch-000" in res.output
 
     run_dir = tmp_path / "runs" / run
     (run_dir / "edition-sections-results").mkdir()
     (run_dir / "edition-sections-results" / "batch-000.json").write_text(
         json.dumps({**T, "cat": "Alpha", "items": [_item(a)]}))
-    res = r.invoke(step.cli, ["--apply-sections", run])
+    res = r.invoke(step.cli, ["--legacy-apply-sections", run])
     assert res.exit_code == 0, res.output
 
     (run_dir / "edition-edit-results").mkdir()
     (run_dir / "edition-edit-results" / "batch-000.json").write_text(json.dumps(
         {"subtitle": "Sub", "subtitle_alts": list("abcde"),
          "clusters": [{**T, "cat": "Alpha", "items": [_item(a)]}], "notes": ["read X as Y"]}))
-    res = r.invoke(step.cli, ["--apply-edit", run, "--db", tmp_db, "--no-images"])
+    res = r.invoke(step.cli, ["--legacy-apply-edit", run, "--db", tmp_db, "--no-images"])
     assert res.exit_code == 0, res.output
     assert "1 items" in res.output and "note: read X as Y" in res.output
     assert "https://a.com/1" in (tmp_path / "out" / "latest-edition.md").read_text()
@@ -345,7 +345,7 @@ def test_cli_prepare_with_no_picks(tmp_db):
     from click.testing import CliRunner
     import lib.steps.edition as step
     init_db(tmp_db)
-    res = CliRunner().invoke(step.cli, ["--prepare-sections", "--since", SINCE, "--db", tmp_db])
+    res = CliRunner().invoke(step.cli, ["--legacy-prepare-sections", "--since", SINCE, "--db", tmp_db])
     assert res.exit_code == 1 and "no selected articles" in res.output
 
 
@@ -474,19 +474,19 @@ def test_cli_prepare_apply_merge_and_dupe_notes(tmp_db, tmp_path, monkeypatch):
     monkeypatch.setattr(step, "_OUT", tmp_path / "out")
     r = CliRunner()
 
-    res = r.invoke(step.cli, ["--prepare", "--since", SINCE, "--db", tmp_db, "--kickers", "3"])
+    res = r.invoke(step.cli, ["--legacy-prepare", "--since", SINCE, "--db", tmp_db, "--kickers", "3"])
     assert res.exit_code == 0, res.output
     run = res.output.split()[1]
     run_dir = tmp_path / "runs" / run
     assert "edition-merge-batches/batch-000.json" in res.output and "2 categories" in res.output
 
-    res = r.invoke(step.cli, ["--apply-merge", run])  # no result yet
+    res = r.invoke(step.cli, ["--legacy-apply-merge", run])  # no result yet
     assert res.exit_code == 1 and "no merge result" in res.output
 
     (run_dir / "edition-merge-results").mkdir()
     (run_dir / "edition-merge-results" / "batch-000.json").write_text(json.dumps(
         _merge([(a, "Huang"), (b, "Huang")], dupes=[((a, b), "same news")])))
-    res = r.invoke(step.cli, ["--apply-merge", run])
+    res = r.invoke(step.cli, ["--legacy-apply-merge", run])
     assert res.exit_code == 0, res.output
     assert "2 categories → 1 sections" in res.output and "1 possible duplicate" in res.output
     assert "2 items  Huang" in res.output
@@ -494,13 +494,13 @@ def test_cli_prepare_apply_merge_and_dupe_notes(tmp_db, tmp_path, monkeypatch):
     (run_dir / "edition-sections-results").mkdir()
     (run_dir / "edition-sections-results" / "batch-000.json").write_text(json.dumps(
         {**T, "cat": "Huang", "items": [_item(b, kicker="Board stiff"), _item(a, kicker="Jen and done")]}))
-    assert r.invoke(step.cli, ["--apply-sections", run]).exit_code == 0
+    assert r.invoke(step.cli, ["--legacy-apply-sections", run]).exit_code == 0
     (run_dir / "edition-edit-results").mkdir()
     (run_dir / "edition-edit-results" / "batch-000.json").write_text(json.dumps(
         {"subtitle": "Sub", "subtitle_alts": list("abcde"), "notes": [],
          "clusters": [{**T, "cat": "Huang", "items": [_item(b, kicker="Board stiff"),
                                                        _item(a, kicker="Jen and done")]}]}))
-    res = r.invoke(step.cli, ["--apply-edit", run, "--db", tmp_db, "--no-images"])
+    res = r.invoke(step.cli, ["--legacy-apply-edit", run, "--db", tmp_db, "--no-images"])
     assert res.exit_code == 0, res.output
     assert "note: possible duplicates: " in res.output and "same news" in res.output
     md = (tmp_path / "out" / "latest-edition.md").read_text()

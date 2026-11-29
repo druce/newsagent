@@ -1,0 +1,202 @@
+"""Tests for the pipeline-based edition CLI (lib/steps/edition.py)."""
+import json
+import sqlite3
+from datetime import datetime, timedelta
+
+import pytest
+from click.testing import CliRunner
+
+import lib.edition as edition_mod
+import lib.edition_session as es
+import lib.steps.edition as step
+from lib.db import init_db
+from lib.state import NewsletterAgentState, StepStatus
+
+SINCE = "2026-11-28-12-00-00"
+WINDOW_ISO = "2026-11-28T12:00:00"
+SID_IN = "2026-11-29-07-00-00"
+
+
+def _insert(db, **cols) -> int:
+    init_db(db)
+    row = {"session_id": SID_IN, "title": "Title", "selected": 1,
+           "short_summary": "short", "summary": "bullets", "cat": "AI",
+           "rating": 1.0, "site_name": "Example"}
+    row.update(cols)
+    keys = ", ".join(row)
+    qs = ", ".join("?" for _ in row)
+    with sqlite3.connect(db) as conn:
+        return conn.execute(
+            f"INSERT INTO published_articles ({keys}) VALUES ({qs})",
+            tuple(row.values())).lastrowid
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    fake = lambda texts: [[float(len(t)), 1.0] for t in texts]  # noqa: E731
+    monkeypatch.setattr(es, "embed_texts", fake)
+    monkeypatch.setattr(edition_mod, "embed_texts", fake)
+    monkeypatch.setattr(step, "_RUNS", tmp_path / "runs")
+    monkeypatch.setattr(step, "_OUT", tmp_path / "out")
+    return tmp_path
+
+
+def _prepare(db, *extra):
+    res = CliRunner().invoke(step.cli, ["--prepare", "--since", SINCE, "--db", db, *extra])
+    assert res.exit_code == 0, res.output
+    return res, res.output.split()[1]
+
+
+def _complete_select(db, sid, pa_id):
+    st = NewsletterAgentState(session_id=sid, db_path=db).load_latest_from_db()
+    st.newsletter_section_data = [{
+        "cat": "Chips", "headline": "Chip news", "link": "https://a.com/1",
+        "site_name": "Example", "rating": 5.0, "summary": "- a", "id": 0,
+        "pa_id": pa_id, "short_summary": "Short"}]
+    for s in ("cluster", "select"):
+        st.start_step(s)
+        st.complete_step(s)
+    st.save_checkpoint("select")
+
+
+def _item(i):
+    return {"id": i, "kicker": "Chip shot", "summary": "A fact.", "source": "Example",
+            "alt_kickers": ["a", "b", "c"]}
+
+
+_LOOP = {"iterations": 1, "scores": [6.0, 8.5], "feedbacks": ["f", "g"], "accepted": True}
+
+
+def _through_drafts(db, env):
+    """prepare → select complete → prepare-drafts → draft result → apply-drafts."""
+    a = _insert(db, url="https://a.com/1")
+    _, sid = _prepare(db)
+    _complete_select(db, sid, a)
+    r = CliRunner()
+    assert r.invoke(step.cli, ["--prepare-drafts", sid, "--db", db]).exit_code == 0
+    rd = env / "runs" / sid / "edition-draft-results"
+    rd.mkdir()
+    (rd / "batch-000.json").write_text(json.dumps(
+        {"cat": "Chips", "title": "Chip shot", "title_alts": ["x", "y", "z"],
+         "items": [_item(a)], **_LOOP}))
+    res = r.invoke(step.cli, ["--apply-drafts", sid, "--db", db])
+    assert res.exit_code == 0, res.output
+    return a, sid, res
+
+
+def test_prepare_prints_session_and_writes_edition_json(tmp_db, env):
+    _insert(tmp_db, url="https://a.com/1")
+    _insert(tmp_db, url="https://a.com/2", manual=1, rating=None)
+    res, sid = _prepare(tmp_db, "--kickers", "4")
+    assert sid.startswith("edition-")
+    assert f"(2 curated since {SINCE}, 1 pinned, 0 with article text)" in res.output
+    meta = json.loads((env / "runs" / sid / "edition.json").read_text())
+    assert meta == {"kicker_count": 4, "since": SINCE, "window_start_iso": WINDOW_ISO}
+
+
+def test_prepare_with_no_picks(tmp_db, env):
+    init_db(tmp_db)
+    res = CliRunner().invoke(step.cli, ["--prepare", "--since", SINCE, "--db", tmp_db])
+    assert res.exit_code == 1 and "no selected articles" in res.output
+
+
+def test_prepare_drafts_requires_select_complete(tmp_db, env):
+    _insert(tmp_db, url="https://a.com/1")
+    _, sid = _prepare(tmp_db)
+    res = CliRunner().invoke(step.cli, ["--prepare-drafts", sid, "--db", tmp_db])
+    assert res.exit_code != 0
+    assert f"select --session {sid} --k 75 --no-record" in res.output
+
+
+def test_prepare_drafts_prints_batches(tmp_db, env):
+    a = _insert(tmp_db, url="https://a.com/1")
+    _, sid = _prepare(tmp_db)
+    _complete_select(tmp_db, sid, a)
+    res = CliRunner().invoke(step.cli, ["--prepare-drafts", sid, "--db", tmp_db])
+    assert res.exit_code == 0, res.output
+    assert "edition-draft-batches/batch-000.json" in res.output
+    assert "1 items  Chips" in res.output
+    meta = json.loads((env / "runs" / sid / "edition-draft-batches"
+                       / "batch-000.json").read_text())
+    assert meta["kicker_count"] == 3
+
+
+def test_apply_drafts_exits_1_when_results_missing(tmp_db, env):
+    a = _insert(tmp_db, url="https://a.com/1")
+    _, sid = _prepare(tmp_db)
+    _complete_select(tmp_db, sid, a)
+    r = CliRunner()
+    assert r.invoke(step.cli, ["--prepare-drafts", sid, "--db", tmp_db]).exit_code == 0
+    res = r.invoke(step.cli, ["--apply-drafts", sid, "--db", tmp_db])
+    assert res.exit_code == 1 and "batch-000: no result" in res.output
+
+
+def test_apply_drafts_writes_issue_batch(tmp_db, env):
+    _, sid, res = _through_drafts(tmp_db, env)
+    assert "Applied 1 sections (1 items), 0 possible duplicate pair(s)." in res.output
+    assert "edition-issue-batches/batch-000.json" in res.output
+    assert (env / "runs" / sid / "merge.json").exists()
+
+
+def test_apply_edit_prints_published_and_cut_lines(tmp_db, env):
+    a, sid, _ = _through_drafts(tmp_db, env)
+    run_dir = env / "runs" / sid
+    (run_dir / "mmr-cut.json").write_text(json.dumps([
+        {"idx": 1, "pa_id": 99, "title": "Cut story", "cat": "Chips", "rating": 1.0},
+        {"idx": 2, "pa_id": None, "title": "No id", "cat": "Other", "rating": 0.5}]))
+    rd = run_dir / "edition-issue-results"
+    rd.mkdir()
+    (rd / "batch-000.json").write_text(json.dumps(
+        {"subtitle": "Sub", "subtitle_alts": list("abcde"), "notes": ["read X as Y"],
+         "clusters": [{"cat": "Chips", "title": "Chip shot", "title_alts": ["x", "y", "z"],
+                       "items": [_item(a)]}], **{**_LOOP, "accepted": False}}))
+    res = CliRunner().invoke(step.cli, ["--apply-edit", sid, "--db", tmp_db, "--no-images"])
+    assert res.exit_code == 0, res.output
+    assert "1 clusters, 1 items, 0 flagged" in res.output
+    assert "Subtitle: Sub" in res.output and "note: read X as Y" in res.output
+    assert "Published: stamped 1, released 0, embedded 1." in res.output
+    assert "Cut by MMR: 1" in res.output
+    assert "warning: critic never accepted the final issue" in res.output
+    md = (env / "out" / "latest-edition.md").read_text()
+    assert "https://a.com/1" in md and "Cut story" in md and "No id" not in md
+    with sqlite3.connect(tmp_db) as conn:
+        assert conn.execute("SELECT published_at FROM published_articles WHERE id=?",
+                            (a,)).fetchone()[0] is not None
+
+
+def test_apply_edit_without_result(tmp_db, env):
+    _, sid, _ = _through_drafts(tmp_db, env)
+    res = CliRunner().invoke(step.cli, ["--apply-edit", sid, "--db", tmp_db, "--no-images"])
+    assert res.exit_code == 1 and "no issue result" in res.output
+
+
+def test_rebuild_published_dry_run_by_default(tmp_db, env):
+    rid = _insert(tmp_db, url="https://a.com/1")
+    out = env / "out"
+    out.mkdir()
+    ts = datetime.now() - timedelta(days=1)
+    name = f"edition-{ts:%Y-%m-%d-%H%M%S}.md"
+    (out / name).write_text("# T\n\n[Kicker: fact](https://a.com/1) - _Example_\n"
+                            "[Other](https://gone.com/x) - _Example_\n")
+    r = CliRunner()
+    res = r.invoke(step.cli, ["--rebuild-published", "--db", tmp_db])
+    assert res.exit_code == 0, res.output
+    assert f"{name}: 2 urls" in res.output
+    assert "stamped 1, cleared 0, unmatched 1" in res.output
+    assert "https://gone.com/x" in res.output and "Dry run" in res.output
+    with sqlite3.connect(tmp_db) as conn:
+        assert conn.execute("SELECT published_at FROM published_articles WHERE id=?",
+                            (rid,)).fetchone()[0] is None
+    res = r.invoke(step.cli, ["--rebuild-published", "--days", "3", "--yes", "--db", tmp_db])
+    assert res.exit_code == 0, res.output
+    with sqlite3.connect(tmp_db) as conn:
+        assert conn.execute("SELECT published_at FROM published_articles WHERE id=?",
+                            (rid,)).fetchone()[0] is not None
+
+
+def test_modes_mutually_exclusive():
+    r = CliRunner()
+    assert r.invoke(step.cli, []).exit_code == 2
+    assert r.invoke(step.cli, ["--prepare", "--rebuild-published"]).exit_code == 2
+    assert r.invoke(step.cli, ["--prepare", "--legacy-prepare"]).exit_code == 2
+    assert r.invoke(step.cli, ["--apply-drafts", "S", "--apply-edit", "S"]).exit_code == 2

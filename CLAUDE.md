@@ -110,8 +110,11 @@ Every step is `.venv/bin/python -m lib.steps.<step>` (see `lib/steps/` for the l
 tools/claude-gui.sh                    # claude session connected to the GUI's chat/buttons
 
 # Issue draft from the curated picks (house style, docs/style/): /newsagent:edition
-# --prepare → one Opus agent merges the sessions' cats (+ flags dup stories) → --apply-merge RUN
+# --prepare (synthetic edition-<stamp> session) → cluster → select --k 75 --no-record
+# → --prepare-drafts SID (agents) → --apply-drafts SID (issue agent) → --apply-edit SID
+# (renders + stamps published_at) → newsagent:finalize edition. Old path: --legacy-*.
 .venv/bin/python -m lib.steps.edition --prepare [--kickers N]
+.venv/bin/python -m lib.steps.edition --rebuild-published [--yes]   # published_at from out/edition-*.md
 
 # Install (Playwright browser is a separate step)
 .venv/bin/pip install -e ".[dev]"

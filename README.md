@@ -248,21 +248,30 @@ from crossdedupe's "already published" set — your picks are the record of what
 ### Draft the issue from your picks (`/newsagent:edition`)
 
 After curating, `/newsagent:edition` drafts the issue in house style from the selected
-articles:
-1. One Opus agent merges the sessions' overlapping categories into ~15–25 clusters and flags
-   likely duplicate stories.
-2. One Opus agent per cluster writes each item: a kicker, a one-sentence summary, a source
-   label and N alternative kickers.
-3. One Opus agent does the final edit: issue order, copy edit, kicker de-duplication, a
-   `## ` title (plus N alternatives) for each cluster, and the subtitle.
-4. Python fetches a candidate image for every item (the article's og:image, resized to
-   600px wide, cached in `download/edition-images/`) and puts it above the item. Missing
-   ones show as `- No image: reason`.
-5. `/newsagent:finalize edition` runs automatically and imports the md into a beehiiv
+articles, using the same steps that build `out/latest.html`:
+1. `edition --prepare` builds a synthetic `edition-<stamp>` session from the picks
+   (re-embedding each story's title + article text).
+2. The real `cluster` and `select` steps run on it, with `select --k 75 --no-record`: global
+   MMR keeps 75 stories (stories you added by hand are never cut) and leaves your curated
+   rows untouched.
+3. One Opus agent per section runs a write → critique → improve loop: a section title (plus
+   N alternatives) and, per item, a kicker, a one-sentence headline, a source label and N
+   alternative kickers. Likely cross-section duplicates are flagged, never merged.
+4. One Opus agent runs the whole-issue loop: issue order, copy edit, kicker de-duplication,
+   and the subtitle.
+5. `edition --apply-edit` fetches a candidate image for every item (the article's og:image,
+   resized to 600px wide, cached in `download/edition-images/`; missing ones show as
+   `- No image: reason`), writes the md, and stamps the issue's stories as published
+   (`published_at`), which is what `crossdedupe` suppresses later.
+6. `/newsagent:finalize edition` runs automatically and imports the md into a beehiiv
    draft (Chrome extension + beehiiv login required).
 
+`edition --rebuild-published [--yes]` is the one-time correction that rebuilds recent
+`published_at` history from the `out/edition-*.md` files. The old merge-based path stays for
+one release behind `--legacy-*` flags.
+
 The output is `out/edition-<stamp>.md` (and `out/latest-edition.md`). Alternatives, flags,
-possible duplicates and merge notes appear as `- Label: text` bullets, which become bulleted
+the MMR cut list and notes appear as `- Label: text` bullets, which become bulleted
 lists in the beehiiv draft; delete them there before sending. The style is defined by
 `docs/style/style-guide.md`, `gold-headlines.md` and `house-style.md`; edit those to
 change it.

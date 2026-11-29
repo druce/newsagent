@@ -1,20 +1,24 @@
 """newsagent:edition — draft today's issue in house style from the curated picks.
 
-Reads `published_articles` rows with selected=1 from sessions since noon
-yesterday (the curate page's window), and drives three subagent passes:
+Builds a synthetic `edition-<stamp>` session from the `published_articles` rows
+with selected=1 since noon yesterday (the curate page's window), runs the real
+`cluster` and `select` steps on it, then one draft agent per section and one
+whole-issue agent (see skills/edition/SKILL.md):
 
     .venv/bin/python -m lib.steps.edition --prepare [--kickers 3] [--since SID]
-    #   → dispatch one Opus agent on runs/<RUN>/edition-merge-batches/batch-000
-    #     (merges the sessions' categories, flags likely duplicate stories)
-    .venv/bin/python -m lib.steps.edition --apply-merge RUN
-    #   → writes the section batches (--prepare-sections does this directly,
-    #     skipping the merge, grouped by each session's own cat)
-    #   → dispatch one Opus agent per runs/<RUN>/edition-sections-batches/batch-NNN
-    .venv/bin/python -m lib.steps.edition --apply-sections RUN
-    #   → validates, then writes the final-edit batch; dispatch one Opus agent
-    .venv/bin/python -m lib.steps.edition --apply-edit RUN
-    #   → out/edition-<stamp>.md + out/latest-edition.md (+ a candidate image per
-    #     item in download/edition-images/; --no-images skips the fetch)
+    #   → Session: <SID>; then cluster + select (--k 75 --no-record) on SID
+    .venv/bin/python -m lib.steps.edition --prepare-drafts SID
+    #   → dispatch one Opus agent per runs/<SID>/edition-draft-batches/batch-NNN
+    .venv/bin/python -m lib.steps.edition --apply-drafts SID
+    #   → writes the issue batch; dispatch one Opus agent on edition-issue-batches
+    .venv/bin/python -m lib.steps.edition --apply-edit SID
+    #   → out/edition-<stamp>.md + out/latest-edition.md, stamps published_at
+    .venv/bin/python -m lib.steps.edition --rebuild-published [--days 14] [--yes]
+    #   → one-time history correction of published_at from out/edition-*.md
+
+The old merge-based path stays for one release behind --legacy-prepare,
+--legacy-apply-merge, --legacy-prepare-sections, --legacy-apply-sections and
+--legacy-apply-edit (behavior unchanged).
 """
 from __future__ import annotations
 
@@ -39,7 +43,18 @@ from lib.edition import (
     recent_kickers,
     validate_issue,
 )
+from lib.edition_draft import (
+    ISSUE_BATCHES,
+    ISSUE_RESULTS,
+    apply_drafts,
+    build_draft_batches,
+    build_issue_batch,
+    validate_issue_loop,
+)
+from lib.edition_session import build_edition_session
 from lib.prompts._edition_common import load_style_docs
+from lib.republish import rebuild_published
+from lib.state import NewsletterAgentState, StepStatus
 
 _RUNS = Path("runs")
 _OUT = Path("out")
@@ -57,108 +72,7 @@ def _echo_sections(paths: list[Path]) -> None:
                    f"{len(meta['ids'])} items  {meta['cat']}")
 
 
-@click.command()
-@click.option("--prepare", is_flag=True,
-              help="Write the category-merge batch from the curated picks.")
-@click.option("--apply-merge", "apply_merge_run", default=None, metavar="RUN",
-              help="Validate the merge result and write the section batches.")
-@click.option("--prepare-sections", is_flag=True,
-              help="Skip the merge: one section batch per session category.")
-@click.option("--apply-sections", "apply_sections_run", default=None, metavar="RUN",
-              help="Validate section results and write the final-edit batch.")
-@click.option("--apply-edit", "apply_edit_run", default=None, metavar="RUN",
-              help="Validate the final edit and render out/edition-<stamp>.md.")
-@click.option("--kickers", "kicker_count", default=3, show_default=True, type=int,
-              help="Alternative kickers suggested under each item.")
-@click.option("--since", default=None,
-              help="Earliest session id (default: noon yesterday).")
-@click.option("--no-images", is_flag=True,
-              help="With --apply-edit: skip fetching a candidate image per item.")
-@click.option("--db", "db_path", default="newsletter_agent.db", show_default=True)
-def cli(prepare: bool, apply_merge_run: str | None, prepare_sections: bool,
-        apply_sections_run: str | None, apply_edit_run: str | None,
-        kicker_count: int, since: str | None, no_images: bool, db_path: str) -> None:
-    """Draft the issue from published_articles picks (see skills/edition/SKILL.md)."""
-    modes = [prepare, bool(apply_merge_run), prepare_sections,
-             bool(apply_sections_run), bool(apply_edit_run)]
-    if sum(modes) != 1:
-        raise click.UsageError(
-            "pass exactly one of --prepare, --apply-merge, --prepare-sections, "
-            "--apply-sections, --apply-edit")
-    now = datetime.now()
-
-    if prepare or prepare_sections:
-        if kicker_count < 1:
-            raise click.UsageError("--kickers must be >= 1")
-        since = since or window_start(now)
-        rows = selected_rows(db_path, since)
-        if not rows:
-            raise click.ClickException(f"no selected articles since {since}")
-        run = f"edition-{now:%Y-%m-%d-%H-%M-%S}"
-        if prepare:
-            cats = len({r.get("cat") or "Other" for r in rows})
-            p = build_merge_batch(rows, _RUNS / run, kicker_count)
-            md = p.with_suffix(".md")
-            click.echo(f"Run: {run}  ({len(rows)} selected since {since}, "
-                       f"{cats} categories, {kicker_count} alt kickers each)")
-            click.echo(f"Merge batch: {p}  prompt {md} ({_kb(md)})")
-            return
-        paths = build_section_batches(rows, _RUNS / run, kicker_count, load_style_docs())
-        click.echo(f"Run: {run}  ({len(rows)} selected since {since}, "
-                   f"{len(paths)} sections, {kicker_count} alt kickers each)")
-        _echo_sections(paths)
-        return
-
-    if apply_merge_run:
-        run_dir = _RUNS / apply_merge_run
-        if not (run_dir / MERGE_RESULTS / "batch-000.json").exists():
-            raise click.ClickException(
-                f"no merge result at {run_dir / MERGE_RESULTS / 'batch-000.json'}")
-        try:
-            paths = apply_merge(run_dir, load_style_docs())
-        except ValueError as exc:
-            raise click.ClickException(str(exc))
-        merge = json.loads((run_dir / "merge.json").read_text())
-        rows = json.loads((run_dir / "rows.json").read_text())
-        cats = len({r.get("cat") or "Other" for r in rows})
-        dupes = merge.get("duplicates") or []
-        click.echo(f"Merged {len(rows)} stories: {cats} categories → {len(paths)} sections, "
-                   f"{len(dupes)} possible duplicate group(s).")
-        _echo_sections(paths)
-        for d in dupes:
-            click.echo(f"  duplicate? ids {d['ids']}: {d['reason']}")
-        for note in merge.get("notes") or []:
-            click.echo(f"  note: {note}")
-        return
-
-    if apply_sections_run:
-        run_dir = _RUNS / apply_sections_run
-        sections, problems = apply_sections(run_dir)
-        if problems:
-            click.echo("Section results not ready — re-dispatch these batches:")
-            for p in problems:
-                click.echo(f"  - {p}")
-            raise SystemExit(1)
-        edit = build_edit_batch(run_dir, load_style_docs(), recent_kickers(_OUT, now))
-        n = sum(len(s["items"]) for s in sections)
-        md = edit.with_suffix(".md")
-        click.echo(f"Applied {len(sections)} sections ({n} items).")
-        click.echo(f"Final-edit batch: {edit}  prompt {md} ({_kb(md)})")
-        return
-
-    assert apply_edit_run is not None
-    run_dir = _RUNS / apply_edit_run
-    result_path = run_dir / EDIT_RESULTS / "batch-000.json"
-    if not result_path.exists():
-        raise click.ClickException(f"no final-edit result at {result_path}")
-    batch = json.loads((run_dir / EDIT_BATCHES / "batch-000.json").read_text())
-    result = json.loads(result_path.read_text())
-    _, warnings = validate_issue(result, batch)
-    try:
-        path, img_stats, _ = apply_edit(run_dir, db_path, _OUT, now=now,
-                                     images=not no_images)
-    except ValueError as exc:
-        raise click.ClickException(str(exc))
+def _echo_render(path: Path, result: dict, img_stats: dict | None) -> None:
     n = sum(len(c["items"]) for c in result["clusters"])
     flags = sum(1 for c in result["clusters"] for it in c["items"] if it.get("flag"))
     click.echo(f"Wrote {path} (and {_OUT / 'latest-edition.md'}): "
@@ -167,11 +81,271 @@ def cli(prepare: bool, apply_merge_run: str | None, prepare_sections: bool,
     if img_stats:
         click.echo(f"Images: {img_stats['with']}/{img_stats['total']} items "
                    f"(missing ones are marked `- No image: reason`)")
+
+
+def _edition_meta(sid: str) -> dict:
+    path = _RUNS / sid / "edition.json"
+    if not path.exists():
+        raise click.ClickException(f"no {path}; run edition --prepare first")
+    return json.loads(path.read_text())
+
+
+# ── pipeline-based modes ─────────────────────────────────────────────────────
+
+def _prepare(db_path: str, now: datetime, since: str | None, kicker_count: int) -> None:
+    since = since or window_start(now)
+    try:
+        sid, rows = build_edition_session(db_path, now, since)
+    except ValueError as exc:
+        raise click.ClickException(str(exc))
+    window_iso = datetime.strptime(since, "%Y-%m-%d-%H-%M-%S").isoformat(timespec="seconds")
+    run_dir = _RUNS / sid
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "edition.json").write_text(json.dumps(
+        {"kicker_count": kicker_count, "since": since, "window_start_iso": window_iso},
+        indent=1))
+    pinned = sum(1 for r in rows if r.get("manual"))
+    texts = sum(1 for r in rows if r.get("text_path") and Path(r["text_path"]).is_file())
+    click.echo(f"Session: {sid}  ({len(rows)} curated since {since}, {pinned} pinned, "
+               f"{texts} with article text)")
+
+
+def _prepare_drafts(sid: str, db_path: str) -> None:
+    state = NewsletterAgentState(session_id=sid, db_path=db_path).load_latest_from_db()
+    select = state.get_step("select") if state else None
+    if state is None or select is None or select.status != StepStatus.COMPLETE:
+        raise click.ClickException(
+            f"select is not complete for {sid}: run "
+            f"select --session {sid} --k 75 --no-record first")
+    meta = _edition_meta(sid)
+    paths = build_draft_batches(state, _RUNS / sid, int(meta["kicker_count"]),
+                                load_style_docs())
+    click.echo(f"Draft batches for {sid}: {len(paths)} sections, "
+               f"{len(state.newsletter_section_data)} stories")
+    _echo_sections(paths)
+
+
+def _apply_drafts(sid: str, db_path: str, now: datetime) -> None:
+    run_dir = _RUNS / sid
+    sections, problems, warnings = apply_drafts(run_dir, db_path)
+    for w in warnings:
+        click.echo(f"  warning: {w}")
+    if problems:
+        click.echo("Draft results not ready — re-dispatch these batches:")
+        for p in problems:
+            click.echo(f"  - {p}")
+        raise SystemExit(1)
+    issue = build_issue_batch(run_dir, load_style_docs(), recent_kickers(_OUT, now))
+    dups = json.loads((run_dir / "merge.json").read_text()).get("duplicates") or []
+    n = sum(len(s["items"]) for s in sections)
+    md = issue.with_suffix(".md")
+    click.echo(f"Applied {len(sections)} sections ({n} items), "
+               f"{len(dups)} possible duplicate pair(s).")
+    for d in dups:
+        click.echo(f"  duplicate? ids {d['ids']}: {d['reason']}")
+    click.echo(f"Issue batch: {issue}  prompt {md} ({_kb(md)})")
+
+
+def _apply_issue(sid: str, db_path: str, now: datetime, no_images: bool) -> None:
+    run_dir = _RUNS / sid
+    meta = _edition_meta(sid)
+    result_path = run_dir / ISSUE_RESULTS / "batch-000.json"
+    if not result_path.exists():
+        raise click.ClickException(f"no issue result at {result_path}")
+    batch = json.loads((run_dir / ISSUE_BATCHES / "batch-000.json").read_text())
+    result = json.loads(result_path.read_text())
+    errors, warnings = validate_issue_loop(result, batch)
+    if errors:
+        raise click.ClickException("issue result failed validation: " + "; ".join(errors))
+    cut_path = run_dir / "mmr-cut.json"
+    cut = [r for r in (json.loads(cut_path.read_text()) if cut_path.exists() else [])
+           if r.get("pa_id") is not None]
+    try:
+        path, img_stats, stamped = apply_edit(
+            run_dir, db_path, _OUT, now=now, images=not no_images,
+            batches=ISSUE_BATCHES, results=ISSUE_RESULTS,
+            window_start_iso=meta["window_start_iso"], cut=cut, merge_notes=False)
+    except ValueError as exc:
+        raise click.ClickException(str(exc))
+    _echo_render(path, result, img_stats)
+    stamped = stamped or {"stamped": 0, "released": 0, "embedded": 0}
+    click.echo(f"Published: stamped {stamped['stamped']}, released {stamped['released']}, "
+               f"embedded {stamped['embedded']}.")
+    click.echo(f"Cut by MMR: {len(cut)}")
+    for note in result.get("notes") or []:
+        click.echo(f"  note: {note}")
+    for w in warnings:
+        click.echo(f"  warning: {w}")
+
+
+def _rebuild(db_path: str, now: datetime, days: int, write: bool) -> None:
+    res = rebuild_published(db_path, _OUT, now, days=days, write=write)
+    click.echo(f"Editions in the last {days} days: {len(res['editions'])}")
+    for name, n in res["editions"].items():
+        click.echo(f"  {name}: {n} urls")
+    verb = "Wrote" if write else "Would write"
+    click.echo(f"{verb}: stamped {res['stamped']}, cleared {res['cleared']}, "
+               f"unmatched {len(res['unmatched_urls'])} url(s).")
+    for u in res["unmatched_urls"]:
+        click.echo(f"  unmatched: {u}")
+    if not write:
+        click.echo("Dry run — pass --yes to write.")
+
+
+# ── legacy merge-based modes (behavior unchanged; removed after the new path's
+#    first good run) ──────────────────────────────────────────────────────────
+
+def _legacy_prepare(db_path: str, now: datetime, since: str | None, kicker_count: int,
+                    merge: bool) -> None:
+    since = since or window_start(now)
+    rows = selected_rows(db_path, since)
+    if not rows:
+        raise click.ClickException(f"no selected articles since {since}")
+    run = f"edition-{now:%Y-%m-%d-%H-%M-%S}"
+    if merge:
+        cats = len({r.get("cat") or "Other" for r in rows})
+        p = build_merge_batch(rows, _RUNS / run, kicker_count)
+        md = p.with_suffix(".md")
+        click.echo(f"Run: {run}  ({len(rows)} selected since {since}, "
+                   f"{cats} categories, {kicker_count} alt kickers each)")
+        click.echo(f"Merge batch: {p}  prompt {md} ({_kb(md)})")
+        return
+    paths = build_section_batches(rows, _RUNS / run, kicker_count, load_style_docs())
+    click.echo(f"Run: {run}  ({len(rows)} selected since {since}, "
+               f"{len(paths)} sections, {kicker_count} alt kickers each)")
+    _echo_sections(paths)
+
+
+def _legacy_apply_merge(run: str) -> None:
+    run_dir = _RUNS / run
+    if not (run_dir / MERGE_RESULTS / "batch-000.json").exists():
+        raise click.ClickException(
+            f"no merge result at {run_dir / MERGE_RESULTS / 'batch-000.json'}")
+    try:
+        paths = apply_merge(run_dir, load_style_docs())
+    except ValueError as exc:
+        raise click.ClickException(str(exc))
+    merge = json.loads((run_dir / "merge.json").read_text())
+    rows = json.loads((run_dir / "rows.json").read_text())
+    cats = len({r.get("cat") or "Other" for r in rows})
+    dupes = merge.get("duplicates") or []
+    click.echo(f"Merged {len(rows)} stories: {cats} categories → {len(paths)} sections, "
+               f"{len(dupes)} possible duplicate group(s).")
+    _echo_sections(paths)
+    for d in dupes:
+        click.echo(f"  duplicate? ids {d['ids']}: {d['reason']}")
+    for note in merge.get("notes") or []:
+        click.echo(f"  note: {note}")
+
+
+def _legacy_apply_sections(run: str, now: datetime) -> None:
+    run_dir = _RUNS / run
+    sections, problems = apply_sections(run_dir)
+    if problems:
+        click.echo("Section results not ready — re-dispatch these batches:")
+        for p in problems:
+            click.echo(f"  - {p}")
+        raise SystemExit(1)
+    edit = build_edit_batch(run_dir, load_style_docs(), recent_kickers(_OUT, now))
+    n = sum(len(s["items"]) for s in sections)
+    md = edit.with_suffix(".md")
+    click.echo(f"Applied {len(sections)} sections ({n} items).")
+    click.echo(f"Final-edit batch: {edit}  prompt {md} ({_kb(md)})")
+
+
+def _legacy_apply_edit(run: str, db_path: str, now: datetime, no_images: bool) -> None:
+    run_dir = _RUNS / run
+    result_path = run_dir / EDIT_RESULTS / "batch-000.json"
+    if not result_path.exists():
+        raise click.ClickException(f"no final-edit result at {result_path}")
+    batch = json.loads((run_dir / EDIT_BATCHES / "batch-000.json").read_text())
+    result = json.loads(result_path.read_text())
+    _, warnings = validate_issue(result, batch)
+    try:
+        path, img_stats, _ = apply_edit(run_dir, db_path, _OUT, now=now,
+                                        images=not no_images)
+    except ValueError as exc:
+        raise click.ClickException(str(exc))
+    _echo_render(path, result, img_stats)
     _, dupe_notes = merge_duplicates(run_dir, result)
     for note in (result.get("notes") or []) + dupe_notes:
         click.echo(f"  note: {note}")
     for w in warnings:
         click.echo(f"  warning: {w}")
+
+
+_MODES = ("--prepare, --prepare-drafts, --apply-drafts, --apply-edit, --rebuild-published "
+          "(or a --legacy-* mode)")
+
+
+@click.command()
+@click.option("--prepare", is_flag=True,
+              help="Build the edition session from the curated picks; prints Session: SID.")
+@click.option("--prepare-drafts", "prepare_drafts_sid", default=None, metavar="SID",
+              help="After select: write one draft-loop batch per section.")
+@click.option("--apply-drafts", "apply_drafts_sid", default=None, metavar="SID",
+              help="Validate the draft results and write the whole-issue batch.")
+@click.option("--apply-edit", "apply_edit_sid", default=None, metavar="SID",
+              help="Validate the issue result, render out/edition-<stamp>.md, stamp "
+                   "published_at.")
+@click.option("--rebuild-published", is_flag=True,
+              help="Rebuild published_at from out/edition-*.md (dry run unless --yes).")
+@click.option("--days", default=14, show_default=True, type=int,
+              help="With --rebuild-published: look-back window.")
+@click.option("--yes", is_flag=True, help="With --rebuild-published: write the changes.")
+@click.option("--legacy-prepare", is_flag=True,
+              help="Old path: write the category-merge batch.")
+@click.option("--legacy-apply-merge", "legacy_apply_merge_run", default=None, metavar="RUN",
+              help="Old path: validate the merge result and write the section batches.")
+@click.option("--legacy-prepare-sections", is_flag=True,
+              help="Old path: skip the merge, one section batch per session category.")
+@click.option("--legacy-apply-sections", "legacy_apply_sections_run", default=None,
+              metavar="RUN", help="Old path: validate sections, write the final-edit batch.")
+@click.option("--legacy-apply-edit", "legacy_apply_edit_run", default=None, metavar="RUN",
+              help="Old path: validate the final edit and render the md.")
+@click.option("--kickers", "kicker_count", default=3, show_default=True, type=int,
+              help="Alternative kickers (and section title alts) per item.")
+@click.option("--since", default=None,
+              help="Earliest session id (default: noon yesterday).")
+@click.option("--no-images", is_flag=True,
+              help="With --apply-edit: skip fetching a candidate image per item.")
+@click.option("--db", "db_path", default="newsletter_agent.db", show_default=True)
+def cli(prepare: bool, prepare_drafts_sid: str | None, apply_drafts_sid: str | None,
+        apply_edit_sid: str | None, rebuild_published: bool, days: int, yes: bool,
+        legacy_prepare: bool, legacy_apply_merge_run: str | None,
+        legacy_prepare_sections: bool, legacy_apply_sections_run: str | None,
+        legacy_apply_edit_run: str | None, kicker_count: int, since: str | None,
+        no_images: bool, db_path: str) -> None:
+    """Draft the issue from published_articles picks (see skills/edition/SKILL.md)."""
+    modes = [prepare, bool(prepare_drafts_sid), bool(apply_drafts_sid),
+             bool(apply_edit_sid), rebuild_published, legacy_prepare,
+             bool(legacy_apply_merge_run), legacy_prepare_sections,
+             bool(legacy_apply_sections_run), bool(legacy_apply_edit_run)]
+    if sum(modes) != 1:
+        raise click.UsageError(f"pass exactly one of {_MODES}")
+    if kicker_count < 1:
+        raise click.UsageError("--kickers must be >= 1")
+    now = datetime.now()
+
+    if prepare:
+        _prepare(db_path, now, since, kicker_count)
+    elif prepare_drafts_sid:
+        _prepare_drafts(prepare_drafts_sid, db_path)
+    elif apply_drafts_sid:
+        _apply_drafts(apply_drafts_sid, db_path, now)
+    elif apply_edit_sid:
+        _apply_issue(apply_edit_sid, db_path, now, no_images)
+    elif rebuild_published:
+        _rebuild(db_path, now, days, yes)
+    elif legacy_prepare or legacy_prepare_sections:
+        _legacy_prepare(db_path, now, since, kicker_count, merge=legacy_prepare)
+    elif legacy_apply_merge_run:
+        _legacy_apply_merge(legacy_apply_merge_run)
+    elif legacy_apply_sections_run:
+        _legacy_apply_sections(legacy_apply_sections_run, now)
+    else:
+        assert legacy_apply_edit_run is not None
+        _legacy_apply_edit(legacy_apply_edit_run, db_path, now, no_images)
 
 
 if __name__ == "__main__":
