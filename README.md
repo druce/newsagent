@@ -77,7 +77,7 @@ The older Bluesky-based roundup (🦋 share → `/newsagent:bluesky` → `/newsa
 | `newsagent:select` | LLM noise mining → cluster-name consolidation → reassignment → global MMR top-K (default 60). Writes `published_articles`. |
 | `newsagent:draft` | Parallel section drafters; each runs a critic-optimizer loop. |
 | `newsagent:rewrite` | Whole-newsletter critic-optimizer + title generation. |
-| `newsagent:send` | Render HTML, write `out/<stamp>.html` + `out/latest.html`, stamp `published_at`, email via Gmail. |
+| `newsagent:send` | Render HTML, write `out/<stamp>.html` + `out/latest.html`, email via Gmail. |
 | `newsagent:pipeline` | Top-level orchestrator for the 14 steps above. |
 | `newsagent:edition` | House-style issue draft from curated picks → `out/edition-<stamp>.md` → beehiiv draft. |
 | `newsagent:finalize` | `finalize edition`: import `out/latest-edition.md` into beehiiv. No argument: run `bluesky` then `beehiiv`. Chrome/beehiiv-login pre-flight first; never falls back to a headless browser. |
@@ -242,7 +242,7 @@ to the URL's domain, and `selected=1`. A URL that already exists is rejected.
 # --port / --host               override $CURATE_PORT / $CURATE_HOST
 ```
 
-Note: unselecting an article that `send` already stamped (`published_at`) also removes it
+Note: unselecting an article that the edition already stamped (`published_at`) also removes it
 from crossdedupe's "already published" set — your picks are the record of what went out.
 
 ### Draft the issue from your picks (`/newsagent:edition`)

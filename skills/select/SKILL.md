@@ -129,7 +129,7 @@ The three prepare flags are mutually exclusive with each other and with
 - `select` step marked COMPLETE.
 - `published_articles` gets one row per rated article (`selected=1` for the
   MMR picks, which alone are embedded; `cat`, `rating`, `site_name`,
-  `short_summary`, `summary`), with `published_at` NULL until `send` stamps it.
+  `short_summary`, `summary`), with `published_at` NULL until `newsagent:edition` stamps it.
   Best-effort: a failure prints a warning and select still completes. Re-running
   select upserts and prunes this session's stale unpublished rows.
 

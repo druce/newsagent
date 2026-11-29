@@ -320,7 +320,6 @@ def test_send_records_articles_after_a_real_draft(tmp_path, tmp_db, monkeypatch)
     with patch("lib.published.embed_texts", side_effect=lambda t: [[0.5] for _ in t]):
         r = runner.invoke(send_cli, ["--db", tmp_db, "--session", "s1", "--no-email"])
     assert r.exit_code == 0, r.output
-    assert "Recorded 2 article(s)" in r.output
 
     with sqlite3.connect(tmp_db) as conn:
         urls = [row[0] for row in conn.execute(
@@ -328,24 +327,9 @@ def test_send_records_articles_after_a_real_draft(tmp_path, tmp_db, monkeypatch)
     assert urls == ["https://e.com/0", "https://e.com/1"]
 
 
-def test_send_warns_when_nothing_is_recorded(tmp_path, tmp_db, monkeypatch):
-    """A non-empty newsletter that records zero articles is a bug in the
-    upstream state, not a quiet success — say so on stderr."""
-    monkeypatch.chdir(tmp_path)
-    state = _setup_with_sections(tmp_db)
-    state.newsletter_section_data = [{"cat": "AI", "section_markdown": "## AI\n- x"}]
-    state.save_checkpoint("start")
-
-    with patch("lib.published.embed_texts", side_effect=lambda t: [[0.5] for _ in t]):
-        runner = CliRunner()
-        result = runner.invoke(send_cli, ["--db", tmp_db, "--session", "s1", "--no-email"])
-    assert result.exit_code == 0, result.output
-    assert "Warning" in result.output and "0 article" in result.output
-
-
-def test_send_stamps_rows_recorded_by_select(tmp_path, tmp_db, monkeypatch):
-    """select already wrote the session's rows (published_at NULL); send only
-    stamps the selected ones — no re-embedding."""
+def test_send_does_not_stamp_published_at(tmp_path, tmp_db, monkeypatch):
+    """select already wrote the session's rows (published_at NULL); send leaves
+    them unstamped -- only the edition stamps -- and never re-embeds."""
     from lib.published import record_session_articles
 
     monkeypatch.chdir(tmp_path)
@@ -360,16 +344,9 @@ def test_send_stamps_rows_recorded_by_select(tmp_path, tmp_db, monkeypatch):
         raise AssertionError("send must not re-embed")
 
     with patch("lib.published.embed_texts", side_effect=no_embed):
-        runner = CliRunner()
-        r1 = runner.invoke(send_cli, ["--db", tmp_db, "--session", "s1", "--no-email"])
-        assert r1.exit_code == 0, r1.output
-        assert "Recorded 2 article(s)" in r1.output
-        with sqlite3.connect(tmp_db) as conn:
-            first = dict(conn.execute("SELECT url, published_at FROM published_articles"))
-        r2 = runner.invoke(send_cli, ["--db", tmp_db, "--session", "s1", "--no-email"])
-        assert r2.exit_code == 0, r2.output
+        r = CliRunner().invoke(send_cli, ["--db", tmp_db, "--session", "s1", "--no-email"])
+    assert r.exit_code == 0, r.output
     with sqlite3.connect(tmp_db) as conn:
-        second = dict(conn.execute("SELECT url, published_at FROM published_articles"))
-    assert first["https://e.com/0"] and first["https://e.com/1"]
-    assert first["https://e.com/9"] is None          # unselected never stamped
-    assert second == first                           # second send doesn't re-stamp
+        rows = dict(conn.execute("SELECT url, published_at FROM published_articles"))
+    assert set(rows) == {"https://e.com/0", "https://e.com/1", "https://e.com/9"}
+    assert all(v is None for v in rows.values())

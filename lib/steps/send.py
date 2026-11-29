@@ -344,27 +344,15 @@ def deliver_newsletter(
         )
         conn.commit()
 
-    # Stamp this issue's articles as published in the cross-day dedup store,
-    # once per session. `select` already wrote the rows (published_at NULL);
-    # sessions selected before that existed get recorded here instead.
-    # Never let this break a send.
+    # send never stamps published_at -- only the edition does (the edition is
+    # the publication). It just records the session's rows (unstamped) when
+    # `select` didn't write them. Never let this break a send.
     if not previously_sent:
         try:
-            now = datetime.now().isoformat()
             with sqlite3.connect(db_path) as conn:
                 existing = PublishedArticle.session_count(conn, session_id)
-                n = PublishedArticle.mark_published(conn, session_id, now) if existing else 0
             if not existing:
-                _total, n = record_session_articles(
-                    state, session_id, db_path, published_at=now)
-            if n:
-                if echo:
-                    click.echo(f"Recorded {n} article(s) to the cross-day dedup store.")
-            elif state.final_newsletter:
-                click.echo(
-                    "Warning: recorded 0 article(s) to the cross-day dedup store — "
-                    "newsletter_section_data carries no per-article ids/links, so "
-                    "crossdedupe will not see this issue.", err=True)
+                record_session_articles(state, session_id, db_path)
         except Exception as exc:  # pragma: no cover - defensive
             click.echo(f"Warning: could not record published articles: {exc}", err=True)
 

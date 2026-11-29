@@ -60,7 +60,7 @@ def test_records_all_rated_embeds_only_selected(tmp_db):
     assert sel["rating"] == 7.5 and sel["site_name"] == "E News"
     assert sel["short_summary"] == "One-liner zero."
     assert sel["summary"] == "- bullet zero\n- more"  # full bullets, not the one-liner
-    assert sel["published_at"] is None              # send stamps it
+    assert sel["published_at"] is None              # the edition stamps it
 
     un = rows["https://e.com/1"]
     assert un["selected"] == 0 and un["embedding"] is None
