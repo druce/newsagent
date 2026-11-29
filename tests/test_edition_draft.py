@@ -222,7 +222,7 @@ def test_build_issue_batch_includes_duplicates_and_recent(tmp_path):
                    "=== IMPROVE USER TEMPLATE ===", "<<ISSUE_JSON>>", "<<FEEDBACK>>"):
         assert marker in md
     assert "11, 13" in md and "cosine 0.83 (Chips / Other)" in md
-    assert "Frame from last week" in md
+    assert md.count("Frame from last week") == 1  # recent kickers embedded once
     assert md.count("DOCS-MARKER") == 1  # docs embedded once, not per template
     assert '"facts": "Short 11"' in md
 
@@ -242,3 +242,23 @@ def test_check_batch_routes_issue_loop(tmp_path):
     res.write_text(json.dumps(_issue([[12], [13]])))
     bad = run()
     assert bad.returncode == 1 and "missing" in bad.stdout
+    no_loop = {k: v for k, v in _issue([[12, 11], [13]]).items()
+               if k not in ("iterations", "scores", "feedbacks", "accepted")}
+    res.write_text(json.dumps(no_loop))
+    bad = run()
+    assert bad.returncode == 1 and "schema" in bad.stdout
+    res.write_text(json.dumps({**_issue([[12, 11], [13]]), "accepted": False}))
+    warn = run()
+    assert warn.returncode == 0 and "critic never accepted the final issue" in warn.stdout
+
+
+def test_validate_issue_loop():
+    from lib.edition_draft import validate_issue_loop
+    batch = {"kind": "edition-issue-loop", "kicker_count": K, "ids": [11, 12, 13]}
+    assert validate_issue_loop(_issue([[11, 12], [13]]), batch) == ([], [])
+    errors, _ = validate_issue_loop({**_issue([[11, 12], [13]]), "scores": "x"}, batch)
+    assert errors and errors[0].startswith("schema")
+    errors, _ = validate_issue_loop(_issue([[11], [13]]), batch)
+    assert any("missing" in e for e in errors)
+    _, warnings = validate_issue_loop({**_issue([[11, 12], [13]]), "accepted": False}, batch)
+    assert warnings == ["critic never accepted the final issue"]

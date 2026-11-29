@@ -21,7 +21,7 @@ from typing import Any
 import numpy as np
 from pydantic import ValidationError
 
-from lib.edition import _check_items, _fresh_dir, _write_batch
+from lib.edition import _check_items, _fresh_dir, _write_batch, validate_issue
 from lib.embeddings import embed_texts
 from lib.prompts._dispatch_schemas import EditionDraftResult, EditionIssueResult, EditionSection
 from lib.prompts.critique_edition_issue import (
@@ -67,6 +67,8 @@ _FEEDBACK_PLACEHOLDER = "<<FEEDBACK>>"
 _ISSUE_PLACEHOLDER = "<<ISSUE_JSON>>"
 # The docs go into the batch once (in WRITE USER); the templates point back to them.
 _DOCS_POINTER = "(the same docs as under THE DOCS in === WRITE USER === above; not repeated here)"
+_RECENT_POINTER = ("(the same list as under KICKERS USED IN THE LAST 30 DAYS in "
+                   "=== WRITE USER === above; not repeated here)")
 
 _LOOP_HEADER = """\
 You are the drafter for ONE edition section (cat: {cat}). The user part has three
@@ -267,8 +269,8 @@ Run this loop yourself:
 4. At most max_edits={edits} improvements. After the last improvement, critique once
    more to get its score, then stop.
 
-The CRITIQUE and IMPROVE templates point back to THE DOCS in `=== WRITE USER ===`
-instead of repeating them; use those docs for every step.
+The CRITIQUE and IMPROVE templates point back to THE DOCS and the recent-kickers
+list in `=== WRITE USER ===` instead of repeating them; use those for every step.
 
 Write the FINAL result to the result file as JSON matching the output schema: the
 issue fields (subtitle, subtitle_alts, clusters, notes) plus `iterations` (number of
@@ -296,10 +298,11 @@ def build_issue_batch(run_dir: Path, docs: str, recent: list[str]) -> Path:
         docs=docs, duplicates=duplicates))
     critique_user = _render_critique_issue(CritiqueEditionIssueInput(
         issue_json=_ISSUE_PLACEHOLDER, kicker_count=kicker_count,
-        recent_kickers=recent, docs=_DOCS_POINTER))
+        recent_kickers=[], recent_kickers_ref=_RECENT_POINTER, docs=_DOCS_POINTER))
     improve_user = _render_improve_issue(ImproveEditionIssueInput(
         issue_json=_ISSUE_PLACEHOLDER, feedback=_FEEDBACK_PLACEHOLDER,
-        kicker_count=kicker_count, recent_kickers=recent, docs=_DOCS_POINTER))
+        kicker_count=kicker_count, recent_kickers=[], recent_kickers_ref=_RECENT_POINTER,
+        docs=_DOCS_POINTER))
     header = _ISSUE_LOOP_HEADER.format(
         iss=_ISSUE_PLACEHOLDER, fb=_FEEDBACK_PLACEHOLDER, thr=ACCEPT_THRESHOLD,
         edits=MAX_EDITS, schema=json.dumps(EditionIssueResult.model_json_schema(), indent=1))
@@ -319,3 +322,15 @@ def build_issue_batch(run_dir: Path, docs: str, recent: list[str]) -> Path:
     }
     d = _fresh_dir(run_dir / ISSUE_BATCHES)
     return _write_batch(d, 0, meta, header, body)
+
+
+def validate_issue_loop(result: dict, batch: dict) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for the EditionIssueResult of the whole-issue loop batch."""
+    try:
+        res = EditionIssueResult.model_validate(result)
+    except ValidationError as exc:
+        return [f"schema: {exc.errors()[:3]}"], []
+    errors, warnings = validate_issue(result, batch)
+    if not res.accepted:
+        warnings.append("critic never accepted the final issue")
+    return errors, warnings

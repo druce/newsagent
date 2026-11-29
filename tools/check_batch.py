@@ -91,11 +91,13 @@ def main() -> int:
 
     # ── newsagent:edition batches: validators live in lib/edition.py ──
     kind = batch.get("kind") if isinstance(batch, dict) else None
-    if kind == "edition-draft":
+    if kind in ("edition-draft", "edition-issue-loop"):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from lib.edition_draft import validate_draft
+        from lib.edition_draft import validate_draft, validate_issue_loop
 
-        errors, warnings = validate_draft(result, batch)
+        validate = {"edition-draft": validate_draft,
+                    "edition-issue-loop": validate_issue_loop}[kind]
+        errors, warnings = validate(result, batch)
         for w in warnings:
             print(f"  warning: {w}")
         if errors:
@@ -106,12 +108,11 @@ def main() -> int:
         print(f"OK ({kind}): {len(batch.get('ids', []))} ids covered, "
               f"{batch.get('kicker_count')} alt kickers each")
         return 0
-    if kind in ("edition-section", "edition-issue", "edition-issue-loop", "edition-merge"):
+    if kind in ("edition-section", "edition-issue", "edition-merge"):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from lib.edition import validate_issue, validate_merge, validate_section
 
         validate = {"edition-section": validate_section, "edition-issue": validate_issue,
-                    "edition-issue-loop": validate_issue,
                     "edition-merge": validate_merge}[kind]
         errors, warnings = validate(result, batch)
         for w in warnings:

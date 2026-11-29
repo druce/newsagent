@@ -21,10 +21,14 @@ class ImproveEditionIssueInput(BaseModel):
     kicker_count: int
     recent_kickers: List[str]  # kickers printed in the last 30 days
     docs: str
+    # When set, printed instead of the list (a batch that already shows the list once).
+    recent_kickers_ref: str = ""
 
     @computed_field
     @property
     def recent_kickers_text(self) -> str:
+        if self.recent_kickers_ref:
+            return self.recent_kickers_ref
         return "\n".join(f"- {k}" for k in self.recent_kickers) or "(none on file)"
 
     @computed_field
