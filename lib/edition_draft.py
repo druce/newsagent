@@ -1,0 +1,219 @@
+"""newsagent:edition draft step — one batch per section from the select output.
+
+select (on the synthetic edition session) leaves `newsletter_section_data`; each
+cat becomes one batch that an Opus agent works through: write → critique →
+improve (max_edits=2, stop at accept or score >= 8.0), then writes one
+EditionDraftResult. `apply_drafts` validates every result, writes sections.json,
+and writes merge.json (cross-section duplicate shortlist by cosine similarity).
+
+Reuses the batch plumbing and item checks from lib/edition.py (the kicker and
+summary word limits are enforced there by `_check_items`).
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from pydantic import ValidationError
+
+from lib.edition import _check_items, _fresh_dir, _write_batch
+from lib.embeddings import embed_texts
+from lib.prompts._dispatch_schemas import EditionDraftResult, EditionSection
+from lib.prompts.critique_edition_section import (
+    CRITIQUE_EDITION_SECTION,
+    CritiqueEditionSectionInput,
+)
+from lib.prompts.critique_edition_section import render_user_prompt as _render_critique
+from lib.prompts.improve_edition_section import (
+    IMPROVE_EDITION_SECTION,
+    ImproveEditionSectionInput,
+)
+from lib.prompts.improve_edition_section import render_user_prompt as _render_improve
+from lib.prompts.write_edition_draft_section import (
+    WRITE_EDITION_DRAFT_SECTION,
+    WriteEditionDraftSectionInput,
+)
+from lib.prompts.write_edition_draft_section import render_user_prompt as _render_write
+from lib.state import NewsletterAgentState
+
+DRAFT_BATCHES = "edition-draft-batches"
+DRAFT_RESULTS = "edition-draft-results"
+DUP_THRESHOLD = 0.70
+MAX_EDITS = 2
+ACCEPT_THRESHOLD = 8.0
+MAX_TITLE_WORDS = 7
+
+_SECTION_PLACEHOLDER = "<<SECTION_JSON>>"
+_FEEDBACK_PLACEHOLDER = "<<FEEDBACK>>"
+
+_LOOP_HEADER = """\
+You are the drafter for ONE edition section (cat: {cat}). The user part has three
+prompts (WRITE, CRITIQUE, IMPROVE), each with a system and user part. Run this loop
+yourself:
+
+1. Draft: follow `=== WRITE SYSTEM ===` and `=== WRITE USER ===` and produce the
+   section JSON (schema below).
+2. Critique: take `=== CRITIQUE SYSTEM ===` and `=== CRITIQUE USER TEMPLATE ===`,
+   substitute your CURRENT draft JSON for `{sec}` in the template, and act as the
+   critic. Reply with {{"score": 0-10, "feedback": "...", "accept": true|false}}.
+   Record the score and feedback.
+3. Stop if accept is true OR score >= accept_threshold={thr}. Otherwise improve:
+   take `=== IMPROVE SYSTEM ===` and `=== IMPROVE USER TEMPLATE ===`, substitute your
+   current draft JSON for `{sec}` and the critic's feedback for `{fb}`, and produce a
+   revised section JSON. Then critique again (step 2).
+4. At most max_edits={edits} improvements. After the last improvement, critique once
+   more to get its score, then stop.
+
+Write the FINAL result to the result file as JSON matching the output schema:
+the section fields (cat, title, title_alts, items) plus `iterations` (number of
+improvements made), `scores` (every critique score, in order), `feedbacks` (every
+critique feedback, in order) and `accepted` (the last critique's accept, or true if
+its score >= {thr}). Never emit links; items are keyed by `id`.
+
+Output schema:
+{schema}
+"""
+
+
+def _ordered_cats(data: list[dict[str, Any]]) -> list[str]:
+    best: dict[str, float] = {}
+    for r in data:
+        cat = r.get("cat") or "Other"
+        rating = float(r.get("rating") or 0.0)
+        best[cat] = max(best.get(cat, float("-inf")), rating)
+    return sorted(best, key=lambda c: (c == "Other", -best[c]))
+
+
+def build_draft_batches(state: NewsletterAgentState, run_dir: Path,
+                        kicker_count: int, docs: str) -> list[Path]:
+    """One batch per cat (best rating first, Other last); returns batch-NNN.json paths."""
+    data = state.newsletter_section_data
+    d = _fresh_dir(Path(run_dir) / DRAFT_BATCHES)
+    schema = json.dumps(EditionDraftResult.model_json_schema(), indent=1)
+    paths = []
+    for idx, cat in enumerate(_ordered_cats(data)):
+        members = sorted((r for r in data if (r.get("cat") or "Other") == cat),
+                         key=lambda r: -float(r.get("rating") or 0.0))
+        stories = [{"id": r["pa_id"], "title": r["headline"], "summary": r.get("summary"),
+                    "short_summary": r.get("short_summary"), "source": r.get("site_name"),
+                    "rating": r.get("rating")} for r in members]
+        stories_json = json.dumps(stories, ensure_ascii=False, indent=1)
+        write_user = _render_write(WriteEditionDraftSectionInput(
+            cat=cat, stories=stories, kicker_count=kicker_count, docs=docs))
+        critique_user = _render_critique(CritiqueEditionSectionInput(
+            section_json=_SECTION_PLACEHOLDER, stories_json=stories_json,
+            kicker_count=kicker_count, docs=docs))
+        improve_user = _render_improve(ImproveEditionSectionInput(
+            section_json=_SECTION_PLACEHOLDER, feedback=_FEEDBACK_PLACEHOLDER,
+            stories_json=stories_json, kicker_count=kicker_count, docs=docs))
+        header = _LOOP_HEADER.format(
+            cat=cat, sec=_SECTION_PLACEHOLDER, fb=_FEEDBACK_PLACEHOLDER,
+            thr=ACCEPT_THRESHOLD, edits=MAX_EDITS, schema=schema)
+        body = "\n\n".join([
+            "=== WRITE SYSTEM ===\n" + WRITE_EDITION_DRAFT_SECTION.system_prompt,
+            "=== WRITE USER ===\n" + write_user,
+            "=== CRITIQUE SYSTEM ===\n" + CRITIQUE_EDITION_SECTION.system_prompt,
+            "=== CRITIQUE USER TEMPLATE ===\n" + critique_user,
+            "=== IMPROVE SYSTEM ===\n" + IMPROVE_EDITION_SECTION.system_prompt,
+            "=== IMPROVE USER TEMPLATE ===\n" + improve_user,
+        ])
+        meta = {
+            "kind": "edition-draft", "cat": cat, "kicker_count": kicker_count,
+            "ids": [s["id"] for s in stories],
+            "max_edits": MAX_EDITS, "accept_threshold": ACCEPT_THRESHOLD,
+            "output_schema": EditionDraftResult.model_json_schema(),
+        }
+        paths.append(_write_batch(d, idx, meta, header, body))
+    return paths
+
+
+def validate_draft(result: dict, batch: dict) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for one EditionDraftResult against its batch meta."""
+    try:
+        res = EditionDraftResult.model_validate(result)
+    except ValidationError as exc:
+        return [f"schema: {exc.errors()[:3]}"], []
+    errors, warnings = _check_items(res.items, batch)
+    n = int(batch.get("kicker_count", 0))
+    if not res.title.strip():
+        errors.append("empty title")
+    if len(res.title_alts) != n:
+        errors.append(f"title_alts has {len(res.title_alts)}, need {n}")
+    words = len(res.title.split())
+    if words > MAX_TITLE_WORDS:
+        warnings.append(f"title over {MAX_TITLE_WORDS} words ({words})")
+    if not res.accepted:
+        warnings.append("critic never accepted the final draft")
+    return errors, warnings
+
+
+def duplicate_shortlist(rows: list[dict], threshold: float = DUP_THRESHOLD) -> list[dict]:
+    """Pairs of rows whose title+short_summary embeddings have cosine >= threshold."""
+    if len(rows) < 2:
+        return []
+    embs: list[Any] = [r.get("embedding") for r in rows]
+    missing = [i for i, e in enumerate(embs) if not e]
+    if missing:
+        texts = [f'{rows[i].get("title") or ""}\n{rows[i].get("short_summary") or ""}'
+                 for i in missing]
+        for i, e in zip(missing, embed_texts(texts)):
+            embs[i] = e
+    m = np.asarray(embs, dtype=float)
+    m = m / np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-12)
+    sims = m @ m.T
+    found = [(float(sims[i, j]), i, j)
+             for i in range(len(rows)) for j in range(i + 1, len(rows))
+             if sims[i, j] >= threshold]
+    found.sort(key=lambda t: -t[0])
+    return [{"ids": [rows[i]["id"], rows[j]["id"]],
+             "reason": f'cosine {s:.2f} ({rows[i].get("cat")} / {rows[j].get("cat")})'}
+            for s, i, j in found]
+
+
+def _load_rows(db_path: str, ids: list[int]) -> list[dict]:
+    if not ids:
+        return []
+    with sqlite3.connect(db_path) as conn:
+        found = {r[0]: r for r in conn.execute(
+            "SELECT id, title, short_summary, embedding, cat FROM published_articles "
+            f"WHERE id IN ({','.join('?' for _ in ids)})", ids)}
+    rows = []
+    for i in ids:
+        if i in found:
+            _, title, short, emb, cat = found[i]
+            rows.append({"id": i, "title": title, "short_summary": short,
+                         "embedding": json.loads(emb) if emb else None, "cat": cat})
+    return rows
+
+
+def apply_drafts(run_dir: Path, db_path: str) -> tuple[list[dict], list[str]]:
+    """Validate every draft result; on success write sections.json and merge.json."""
+    run_dir = Path(run_dir)
+    sections: list[dict] = []
+    problems: list[str] = []
+    for meta_path in sorted((run_dir / DRAFT_BATCHES).glob("batch-*.json")):
+        batch = json.loads(meta_path.read_text())
+        res_path = run_dir / DRAFT_RESULTS / meta_path.name
+        if not res_path.exists():
+            problems.append(f"{meta_path.stem}: no result ({batch['cat']})")
+            continue
+        try:
+            result = json.loads(res_path.read_text())
+        except json.JSONDecodeError as exc:
+            problems.append(f"{meta_path.stem}: invalid JSON: {exc}")
+            continue
+        errors, _ = validate_draft(result, batch)
+        if errors:
+            problems.append(f"{meta_path.stem}: " + "; ".join(errors))
+            continue
+        sections.append(EditionSection.model_validate(result).model_dump())
+    if problems:
+        return [], problems
+    (run_dir / "sections.json").write_text(json.dumps(sections, indent=1))
+    ids = [it["id"] for s in sections for it in s["items"]]
+    dups = duplicate_shortlist(_load_rows(db_path, ids))
+    (run_dir / "merge.json").write_text(json.dumps({"duplicates": dups}, indent=1))
+    return sections, []

@@ -91,6 +91,21 @@ def main() -> int:
 
     # ── newsagent:edition batches: validators live in lib/edition.py ──
     kind = batch.get("kind") if isinstance(batch, dict) else None
+    if kind == "edition-draft":
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from lib.edition_draft import validate_draft
+
+        errors, warnings = validate_draft(result, batch)
+        for w in warnings:
+            print(f"  warning: {w}")
+        if errors:
+            print(f"FAIL ({kind}):")
+            for e in errors:
+                print(f"  - {e}")
+            return 1
+        print(f"OK ({kind}): {len(batch.get('ids', []))} ids covered, "
+              f"{batch.get('kicker_count')} alt kickers each")
+        return 0
     if kind in ("edition-section", "edition-issue", "edition-merge"):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from lib.edition import validate_issue, validate_merge, validate_section

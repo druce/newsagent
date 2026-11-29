@@ -1,0 +1,171 @@
+"""Tests for lib/edition_draft.py: draft batches, validation, apply, duplicate shortlist."""
+import json
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+
+import lib.edition_draft as ed
+from lib.db import init_db
+from lib.edition_draft import (
+    DRAFT_BATCHES,
+    DRAFT_RESULTS,
+    apply_drafts,
+    build_draft_batches,
+    duplicate_shortlist,
+    validate_draft,
+)
+from lib.state import NewsletterAgentState
+
+K = 3
+
+
+def _entry(pa_id, cat, rating):
+    return {"cat": cat, "headline": f"Headline {pa_id}", "link": f"https://ex.com/{pa_id}",
+            "site_name": "Example", "rating": rating, "summary": "- a\n- b",
+            "id": pa_id - 10, "pa_id": pa_id, "short_summary": f"Short {pa_id}"}
+
+
+def _state(tmp_db, entries):
+    st = NewsletterAgentState(session_id="ed-1", db_path=tmp_db)
+    st.newsletter_section_data = entries
+    return st
+
+
+def _item(i):
+    return {"id": i, "kicker": "Short kicker", "summary": "A fact.", "source": "Example",
+            "alt_kickers": ["a", "b", "c"]}
+
+
+def _result(ids, **over):
+    base = {"cat": "Chips", "title": "Chip shot", "title_alts": ["x", "y", "z"],
+            "items": [_item(i) for i in ids], "iterations": 1, "scores": [6.0, 8.5],
+            "feedbacks": ["f", "g"], "accepted": True}
+    base.update(over)
+    return base
+
+
+BATCH = {"kind": "edition-draft", "cat": "Chips", "kicker_count": K, "ids": [11, 12]}
+
+
+def test_build_draft_batches_groups_by_cat_and_uses_pa_id(tmp_path, tmp_db):
+    st = _state(tmp_db, [_entry(13, "Other", 9.9), _entry(12, "Chips", 2.0),
+                         _entry(11, "Chips", 5.0)])
+    paths = build_draft_batches(st, tmp_path, K, "DOCS")
+    assert [p.name for p in paths] == ["batch-000.json", "batch-001.json"]
+    b0 = json.loads(paths[0].read_text())
+    assert b0["kind"] == "edition-draft" and b0["cat"] == "Chips"
+    assert b0["ids"] == [11, 12] and b0["kicker_count"] == K
+    assert b0["max_edits"] == 2 and b0["accept_threshold"] == 8.0
+    assert "output_schema" in b0
+    assert json.loads(paths[1].read_text())["cat"] == "Other"
+    md = (tmp_path / DRAFT_BATCHES / "batch-000.md").read_text()
+    for h in ("=== WRITE SYSTEM ===", "=== WRITE USER ===", "=== CRITIQUE SYSTEM ===",
+              "=== CRITIQUE USER TEMPLATE ===", "=== IMPROVE SYSTEM ===",
+              "=== IMPROVE USER TEMPLATE ==="):
+        assert h in md
+    assert "max_edits=2" in md and "accept_threshold=8.0" in md
+    assert "<<SECTION_JSON>>" in md and "<<FEEDBACK>>" in md
+
+
+def test_validate_draft_ok():
+    assert validate_draft(_result([11, 12]), BATCH) == ([], [])
+
+
+def test_validate_draft_rejects_missing_id_and_wrong_alt_count():
+    res = _result([11])
+    res["items"][0]["alt_kickers"] = ["a"]
+    errors, _ = validate_draft(res, BATCH)
+    assert any("missing" in e for e in errors)
+    assert any("alt_kickers" in e for e in errors)
+    errors, _ = validate_draft(_result([11, 12], title_alts=["x"]), BATCH)
+    assert any("title_alts" in e for e in errors)
+    errors, _ = validate_draft(_result([11, 12], title=" "), BATCH)
+    assert any("empty title" in e for e in errors)
+
+
+def test_validate_draft_rejects_long_headline():
+    res = _result([11, 12])
+    res["items"][0]["summary"] = " ".join(["w"] * 26)
+    errors, _ = validate_draft(res, BATCH)
+    assert any("over 25 words" in e for e in errors)
+
+
+def test_validate_draft_warnings_and_schema_error():
+    res = _result([11, 12], title="one two three four five six seven eight", accepted=False)
+    res["items"][0]["kicker"] = " ".join(["k"] * 9)
+    errors, warnings = validate_draft(res, BATCH)
+    assert errors == []
+    assert len(warnings) == 3
+    errors, _ = validate_draft({"cat": "x"}, BATCH)
+    assert errors and errors[0].startswith("schema")
+
+
+def _setup_run(tmp_path, tmp_db, results):
+    init_db(tmp_db)
+    with sqlite3.connect(tmp_db) as conn:
+        for pid, cat in ((11, "Chips"), (12, "Chips"), (13, "Other")):
+            conn.execute(
+                "INSERT INTO published_articles (id, session_id, url, title, short_summary, cat, "
+                "embedding) VALUES (?,?,?,?,?,?,?)",
+                (pid, "ed-1", f"https://ex.com/{pid}", f"T{pid}", f"S{pid}", cat,
+                 json.dumps([1.0, 0.0]) if pid != 13 else None))
+    st = _state(tmp_db, [_entry(11, "Chips", 5.0), _entry(12, "Chips", 2.0),
+                         _entry(13, "Other", 1.0)])
+    build_draft_batches(st, tmp_path, K, "DOCS")
+    rd = tmp_path / DRAFT_RESULTS
+    rd.mkdir()
+    for name, res in results.items():
+        (rd / name).write_text(json.dumps(res))
+
+
+def test_apply_drafts_reports_unready_batch(tmp_path, tmp_db):
+    _setup_run(tmp_path, tmp_db, {"batch-000.json": _result([11, 12])})
+    sections, problems = apply_drafts(tmp_path, tmp_db)
+    assert sections == [] and len(problems) == 1
+    assert "batch-001" in problems[0]
+    assert not (tmp_path / "sections.json").exists()
+
+
+def test_apply_drafts_writes_sections_and_duplicates(tmp_path, tmp_db, monkeypatch):
+    _setup_run(tmp_path, tmp_db, {
+        "batch-000.json": _result([11, 12]),
+        "batch-001.json": _result([13], cat="Other")})
+    calls = []
+
+    def fake_embed(texts):
+        calls.append(texts)
+        return [[0.9, 0.1]] * len(texts)  # id 13 only; cosine with [1,0] ~ 0.99
+
+    monkeypatch.setattr(ed, "embed_texts", fake_embed)
+    sections, problems = apply_drafts(tmp_path, tmp_db)
+    assert problems == [] and [s["cat"] for s in sections] == ["Chips", "Other"]
+    assert sections[0]["title"] == "Chip shot" and sections[0]["title_alts"] == ["x", "y", "z"]
+    assert json.loads((tmp_path / "sections.json").read_text()) == sections
+    assert calls == [["T13\nS13"]]  # only the NULL embedding is computed
+    dups = json.loads((tmp_path / "merge.json").read_text())["duplicates"]
+    # 11 and 12 are identical (1.0); 13 is ~0.99 to both
+    assert [d["ids"] for d in dups] == [[11, 12], [11, 13], [12, 13]]
+    assert dups[0]["reason"] == "cosine 1.00 (Chips / Chips)"
+
+
+def test_duplicate_shortlist_below_threshold_empty():
+    rows = [{"id": 1, "title": "a", "short_summary": "", "embedding": [1.0, 0.0], "cat": "A"},
+            {"id": 2, "title": "b", "short_summary": "", "embedding": [0.0, 1.0], "cat": "B"}]
+    assert duplicate_shortlist(rows) == []
+    assert duplicate_shortlist(rows[:1]) == []
+
+
+def test_check_batch_routes_edition_draft(tmp_path):
+    bd, rd = tmp_path / DRAFT_BATCHES, tmp_path / DRAFT_RESULTS
+    bd.mkdir(), rd.mkdir()
+    (bd / "batch-000.json").write_text(json.dumps(BATCH))
+    (rd / "batch-000.json").write_text(json.dumps(_result([11, 12])))
+    run = lambda: subprocess.run([sys.executable, "tools/check_batch.py", str(rd / "batch-000.json")],
+                                 capture_output=True, text=True)
+    ok = run()
+    assert ok.returncode == 0 and "OK (edition-draft)" in ok.stdout
+    (rd / "batch-000.json").write_text(json.dumps(_result([11])))
+    bad = run()
+    assert bad.returncode == 1 and "missing" in bad.stdout
