@@ -15,6 +15,7 @@ def mmr_select(
     relevance: list[float] | np.ndarray,
     k: int,
     lambda_: float = 0.7,
+    initial: list[int] | None = None,
 ) -> list[int]:
     """Return indices of MMR-selected items, in selection order.
 
@@ -23,6 +24,8 @@ def mmr_select(
         relevance:  (n,) array-like of relevance scores (higher = more relevant).
         k:          Number of items to select. If k >= n, all indices are returned.
         lambda_:    Trade-off between relevance (1.0) and diversity (0.0).
+        initial:    Indices pinned into the result first (deduplicated, in order);
+                    they count toward k and redundancy is measured against them.
 
     Returns:
         List of selected indices in the order they were chosen.
@@ -44,12 +47,11 @@ def mmr_select(
     M = M / norms
 
     k = min(k, n)
-    selected: list[int] = []
-    candidates = list(range(n))
+    selected: list[int] = list(dict.fromkeys(initial or []))
+    pinned = set(selected)
+    candidates = [i for i in range(n) if i not in pinned]
 
-    for _ in range(k):
-        if not candidates:
-            break
+    while len(selected) < k and candidates:
 
         best_score = float("-inf")
         best_idx = candidates[0]

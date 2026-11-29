@@ -63,3 +63,25 @@ def test_mmr_empty_input_returns_empty():
     """Empty embeddings returns empty list."""
     result = mmr_select([], [], k=5)
     assert result == []
+
+
+def test_initial_items_come_first_and_count_toward_k():
+    E = [[1, 0], [0.99, 0.1], [0, 1], [0.1, 0.99]]
+    out = mmr_select(E, [0.1, 5, 4, 3], k=3, initial=[0])
+    assert out[0] == 0 and len(out) == 3
+
+
+def test_initial_suppresses_near_duplicates():
+    E = [[1, 0], [0.999, 0.01], [0, 1]]
+    out = mmr_select(E, [0.0, 1.0, 0.9], k=2, initial=[0], lambda_=0.3)
+    assert out == [0, 2]  # item 1 is a near-copy of pinned item 0
+
+
+def test_initial_larger_than_k_returns_all_initial():
+    assert mmr_select([[1, 0], [0, 1], [1, 1]], [1, 1, 1], k=1, initial=[2, 0]) == [2, 0]
+
+
+def test_no_initial_is_unchanged():
+    E = [[1, 0], [0, 1], [1, 1]]
+    r = [3, 2, 1]
+    assert mmr_select(E, r, k=2) == mmr_select(E, r, k=2, initial=None)
