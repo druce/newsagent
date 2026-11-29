@@ -10,10 +10,12 @@ from lib.curate import selected_rows
 from lib.db import init_db
 from lib.edition import (
     apply_edit,
+    embed_missing_published,
     apply_sections,
     build_edit_batch,
     build_section_batches,
     recent_kickers,
+    stamp_edition,
     render_edition_md,
     validate_issue,
     validate_section,
@@ -241,14 +243,14 @@ def test_section_and_edit_round_trip_uses_db_urls(tmp_db, tmp_path, monkeypatch)
     import lib.edition as edition_mod
     monkeypatch.setattr(edition_mod, "fetch_item_images",
                         lambda urls, cache_dir: {a: (img, ""), b: (None, "fetch failed")})
-    path, stats = apply_edit(run_dir, tmp_db, out_dir, now=datetime(2026, 11, 15, 9, 0, 0),
-                             image_dir=img.parent)
+    path, stats, _ = apply_edit(run_dir, tmp_db, out_dir, now=datetime(2026, 11, 15, 9, 0, 0),
+                                image_dir=img.parent)
     md = path.read_text()
     assert stats == {"with": 1, "total": 2}
     assert "![](../download/edition-images/abc.jpg)" in md
     assert "- No image: fetch failed" in md
-    path2, stats2 = apply_edit(run_dir, tmp_db, out_dir, now=datetime(2026, 11, 15, 9, 0, 0),
-                               images=False)
+    path2, stats2, _ = apply_edit(run_dir, tmp_db, out_dir, now=datetime(2026, 11, 15, 9, 0, 0),
+                                  images=False)
     assert stats2 is None and "![" not in path2.read_text()
     assert path.name == "edition-2026-11-15-090000.md"
     assert (out_dir / "latest-edition.md").resolve() == path.resolve()
@@ -515,3 +517,95 @@ def test_render_notes_as_bullets_under_subtitle():
     assert lines[2].startswith("- Alt subtitles: ")
     assert lines[3] == "- Stories: 3"
     assert lines[4] == "- Note: kept both IPO clusters"
+
+
+# ── stamp / release / cut note / issue-loop dirs ─────────────────────────────
+
+def _fake_embed(monkeypatch, calls=None):
+    import lib.edition as edition_mod
+
+    def fake(texts):
+        if calls is not None:
+            calls.append(list(texts))
+        return [[1.0, 0.0] for _ in texts]
+    monkeypatch.setattr(edition_mod, "embed_texts", fake)
+
+
+def _pa(db, rid):
+    with sqlite3.connect(db) as conn:
+        return conn.execute("SELECT published_at, embedding FROM published_articles "
+                            "WHERE id=?", (rid,)).fetchone()
+
+
+def test_stamp_edition_stamps_issue_rows_and_embeds_missing(tmp_db, monkeypatch):
+    calls: list = []
+    _fake_embed(monkeypatch, calls)
+    a = _insert(tmp_db, url="https://a.com/1", embedding="[0.5, 0.5]")
+    b = _insert(tmp_db, url="https://a.com/2", title="TB", short_summary="SB")
+    c = _insert(tmp_db, url="https://a.com/3")
+    res = stamp_edition(tmp_db, [a, b], "2026-11-14T12:00:00", "2026-11-15T09:00:00")
+    assert res == {"stamped": 2, "released": 0, "embedded": 1}
+    assert _pa(tmp_db, a) == ("2026-11-15T09:00:00", "[0.5, 0.5]")
+    assert _pa(tmp_db, b) == ("2026-11-15T09:00:00", "[1.0, 0.0]")
+    assert _pa(tmp_db, c) == (None, None)
+    assert calls == [["TB\nSB"]]
+
+
+def test_stamp_rerun_releases_cut_rows(tmp_db, monkeypatch):
+    _fake_embed(monkeypatch)
+    ids = [_insert(tmp_db, url=f"https://a.com/{i}") for i in (1, 2, 3)]
+    old = _insert(tmp_db, url="https://a.com/old", published_at="2026-11-14T09:00:00")
+    ws = "2026-11-14T12:00:00"
+    stamp_edition(tmp_db, ids, ws, "2026-11-15T09:00:00")
+    res = stamp_edition(tmp_db, ids[:2], ws, "2026-11-15T09:30:00")
+    assert res["stamped"] == 2 and res["released"] == 1
+    assert _pa(tmp_db, ids[2])[0] is None
+    assert _pa(tmp_db, ids[0])[0] == _pa(tmp_db, ids[1])[0] == "2026-11-15T09:30:00"
+    assert _pa(tmp_db, old)[0] == "2026-11-14T09:00:00"
+
+
+def test_embed_missing_published_skips_existing(tmp_db, monkeypatch):
+    _fake_embed(monkeypatch)
+    a = _insert(tmp_db, url="https://a.com/1", embedding="[9]")
+    b = _insert(tmp_db, url="https://a.com/2")
+    with sqlite3.connect(tmp_db) as conn:
+        assert embed_missing_published(conn, [a, b]) == 1
+        assert embed_missing_published(conn, []) == 0
+    assert _pa(tmp_db, a)[1] == "[9]"
+
+
+def test_render_includes_cut_list():
+    issue = {"subtitle": "S", "subtitle_alts": list("abcde"),
+             "clusters": [{**T, "cat": "A", "items": [_item(1)]}], "notes": []}
+    md = render_edition_md(issue, {1: "https://a.com/1"}, "T",
+                           cut=[{"title": "Dropped one", "cat": "Chips"}])
+    assert "- Cut by MMR: 1 stories" in md and "- Cut: Dropped one (Chips)" in md
+    assert md.index("- Stories:") < md.index("- Cut by MMR") < md.index("https://a.com/1")
+    assert "Cut by MMR" not in render_edition_md(issue, {1: "https://a.com/1"}, "T", cut=[])
+
+
+def test_apply_edit_reads_issue_loop_dirs(tmp_path, tmp_db, monkeypatch):
+    _fake_embed(monkeypatch)
+    a = _insert(tmp_db, url="https://a.com/1")
+    b = _insert(tmp_db, url="https://a.com/2")
+    run_dir = tmp_path / "runs" / "x"
+    (run_dir / "edition-issue-batches").mkdir(parents=True)
+    (run_dir / "edition-issue-results").mkdir(parents=True)
+    (run_dir / "edition-issue-batches" / "batch-000.json").write_text(json.dumps(
+        {"ids": [a, b], "kicker_count": 3, "kind": "edition-issue-loop"}))
+    result = {"subtitle": "Sub", "subtitle_alts": list("abcde"),
+              "clusters": [{**T, "cat": "Alpha", "items": [_item(a), _item(b)]}],
+              "notes": [], "iterations": 1, "scores": [8.0], "feedbacks": [""],
+              "accepted": True}
+    (run_dir / "edition-issue-results" / "batch-000.json").write_text(json.dumps(result))
+    (run_dir / "merge.json").write_text(json.dumps(
+        {"duplicates": [{"ids": [a, b], "reason": "same"}]}))
+    cut = [{"title": "Gone", "cat": "Chips"}]
+    path, stats, st = apply_edit(
+        run_dir, tmp_db, tmp_path / "out", now=datetime(2026, 11, 15, 9, 0, 0),
+        images=False, batches="edition-issue-batches", results="edition-issue-results",
+        window_start_iso="2026-11-14T12:00:00", cut=cut, merge_notes=False)
+    md = path.read_text()
+    assert stats is None and st == {"stamped": 2, "released": 0, "embedded": 2}
+    assert "- Cut: Gone (Chips)" in md and "Possible duplicate" not in md
+    assert _pa(tmp_db, a)[0] == "2026-11-15T09:00:00"

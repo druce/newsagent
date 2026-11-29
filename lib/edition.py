@@ -25,6 +25,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from lib.embeddings import embed_texts
 from lib.edition_images import DEFAULT_IMAGE_DIR, fetch_item_images
 
 from lib.prompts._dispatch_schemas import EditionIssue, EditionMerge, EditionSection
@@ -323,18 +324,64 @@ def _urls_by_id(db_path: str, ids: list[int]) -> dict[int, str]:
     return {i: u for i, u in rows}
 
 
+def embed_missing_published(conn: sqlite3.Connection, ids: list[int]) -> int:
+    """Embed `title + "\n" + short_summary` for those `ids` whose embedding IS NULL
+    (one embed_texts call), storing JSON text. Returns how many were embedded.
+    Does not commit; the caller owns the transaction."""
+    if not ids:
+        return 0
+    rows = conn.execute(
+        f"SELECT id, title, short_summary FROM published_articles WHERE embedding IS NULL "
+        f"AND id IN ({','.join('?' for _ in ids)})", list(ids)).fetchall()
+    if not rows:
+        return 0
+    vectors = embed_texts([f"{t or ''}\n{s or ''}" for _, t, s in rows])
+    for (rid, _, _), vec in zip(rows, vectors):
+        conn.execute("UPDATE published_articles SET embedding=? WHERE id=?",
+                     (json.dumps(list(vec)), rid))
+    return len(rows)
+
+
+def stamp_edition(db_path: str, issue_ids: list[int], window_start_iso: str,
+                  now_iso: str) -> dict:
+    """The edition is the publication: stamp `published_at` on the issue's rows, release
+    rows an earlier edition run in this window stamped but this one dropped, and make
+    sure stamped rows carry an embedding (crossdedupe skips rows without one).
+    One transaction; rows stamped before `window_start_iso` are never touched."""
+    ids = [int(i) for i in issue_ids]
+    marks = ",".join("?" for _ in ids)
+    with sqlite3.connect(db_path) as conn:
+        stamped = conn.execute(
+            f"UPDATE published_articles SET published_at=? WHERE id IN ({marks})",
+            [now_iso, *ids]).rowcount if ids else 0
+        released = conn.execute(
+            "UPDATE published_articles SET published_at=NULL WHERE published_at >= ? "
+            + (f"AND id NOT IN ({marks})" if ids else ""),
+            [window_start_iso, *ids]).rowcount
+        embedded = embed_missing_published(conn, ids)
+    return {"stamped": stamped, "released": released, "embedded": embedded}
+
+
 def apply_edit(run_dir: Path, db_path: str, out_dir: Path,
                now: datetime | None = None, images: bool = True,
-               image_dir: Path = DEFAULT_IMAGE_DIR) -> tuple[Path, dict | None]:
+               image_dir: Path = DEFAULT_IMAGE_DIR,
+               batches: str = EDIT_BATCHES, results: str = EDIT_RESULTS,
+               window_start_iso: str | None = None,
+               cut: list[dict] | None = None,
+               merge_notes: bool = True) -> tuple[Path, dict | None, dict | None]:
     """Validate the final edit, render markdown to out/edition-<stamp>.md.
 
-    With `images`, fetches a candidate og:image for every item into `image_dir`
-    and returns stats {"with", "total"}; image paths in the md are relative to out_dir.
+    `batches`/`results` name the dirs to read (legacy final-edit by default; the issue
+    loop passes its own). With `images`, fetches a candidate og:image for every item
+    into `image_dir` and returns stats {"with", "total"}; image paths in the md are
+    relative to out_dir. With `window_start_iso`, stamps/releases `published_at` via
+    `stamp_edition` and returns its counts as the third element. `cut` adds the MMR
+    cut-list note; `merge_notes=False` skips merge.json's possible-duplicate notes.
     """
     run_dir, out_dir = Path(run_dir), Path(out_dir)
     now = now or datetime.now()
-    batch = json.loads((run_dir / EDIT_BATCHES / "batch-000.json").read_text())
-    result = json.loads((run_dir / EDIT_RESULTS / "batch-000.json").read_text())
+    batch = json.loads((run_dir / batches / "batch-000.json").read_text())
+    result = json.loads((run_dir / results / "batch-000.json").read_text())
     errors, _ = validate_issue(result, batch)
     if errors:
         raise ValueError("final edit failed validation: " + "; ".join(errors))
@@ -346,9 +393,9 @@ def apply_edit(run_dir: Path, db_path: str, out_dir: Path,
         rel_images = {i: (os.path.relpath(p, out_dir) if p else None, reason)
                       for i, (p, reason) in fetched.items()}
         stats = {"with": sum(1 for p, _ in fetched.values() if p), "total": len(urls)}
-    dupes, _ = merge_duplicates(run_dir, issue)
+    dupes = merge_duplicates(run_dir, issue)[0] if merge_notes else {}
     md = render_edition_md(issue, urls, now.strftime("AI Reading for %A %B %-d"),
-                           images=rel_images, dupes=dupes)
+                           images=rel_images, dupes=dupes, cut=cut)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"edition-{now:%Y-%m-%d-%H%M%S}.md"
@@ -360,7 +407,11 @@ def apply_edit(run_dir: Path, db_path: str, out_dir: Path,
         latest.symlink_to(path.name)
     except OSError:
         latest.write_text(md)
-    return path, stats
+    stamped = None
+    if window_start_iso is not None:
+        stamped = stamp_edition(db_path, [int(i) for i in batch["ids"]],
+                                window_start_iso, now.isoformat(timespec="seconds"))
+    return path, stats, stamped
 
 
 # ── rendering ────────────────────────────────────────────────────────────────
@@ -395,7 +446,8 @@ def _item_line(it: dict, url: str) -> str:
 
 def render_edition_md(issue: dict, urls: dict[int, str], title: str,
                       images: dict[int, tuple[str | None, str]] | None = None,
-                      dupes: dict[int, list[str]] | None = None) -> str:
+                      dupes: dict[int, list[str]] | None = None,
+                      cut: list[dict] | None = None) -> str:
     """`images` maps item id → (path relative to the md file, "") or (None, reason).
     None (the default) emits no image lines at all. `dupes` maps item id → the
     merge step's possible-duplicate notes, one bullet each. Editor notes (alternatives,
@@ -403,6 +455,10 @@ def render_edition_md(issue: dict, urls: dict[int, str], title: str,
     out = [f"# {title}", issue["subtitle"].strip(),
            _note("Alt subtitles", " | ".join(issue["subtitle_alts"])),
            _note("Stories", str(sum(len(c["items"]) for c in issue["clusters"])))]
+    if cut:
+        out.append(_note("Cut by MMR", f"{len(cut)} stories"))
+        for row in cut:
+            out.append(_note("Cut", f'{row["title"]} ({row["cat"]})'))
     for note in issue.get("notes") or []:
         out.append(_note("Note", note))
     blocks = []

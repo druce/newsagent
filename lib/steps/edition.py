@@ -155,7 +155,7 @@ def cli(prepare: bool, apply_merge_run: str | None, prepare_sections: bool,
     result = json.loads(result_path.read_text())
     _, warnings = validate_issue(result, batch)
     try:
-        path, img_stats = apply_edit(run_dir, db_path, _OUT, now=now,
+        path, img_stats, _ = apply_edit(run_dir, db_path, _OUT, now=now,
                                      images=not no_images)
     except ValueError as exc:
         raise click.ClickException(str(exc))
