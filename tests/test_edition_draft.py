@@ -181,3 +181,64 @@ def test_apply_drafts_surfaces_warnings(tmp_path, tmp_db, monkeypatch):
     _, problems, warnings = apply_drafts(tmp_path, tmp_db)
     assert problems == []
     assert warnings == ["batch-000: critic never accepted the final draft"]
+
+
+# ── whole-issue loop batch ───────────────────────────────────────────────────
+
+def _issue_run(tmp_path):
+    secs = [{"cat": "Chips", "title": "Chip shot", "title_alts": ["x", "y", "z"],
+             "items": [{**_item(11), "facts": "Short 11"}, {**_item(12), "facts": "Short 12"}]},
+            {"cat": "Other", "title": "Odds", "title_alts": ["x", "y", "z"],
+             "items": [{**_item(13), "facts": "Short 13"}]}]
+    (tmp_path / "sections.json").write_text(json.dumps(secs))
+    (tmp_path / "merge.json").write_text(json.dumps(
+        {"duplicates": [{"ids": [11, 13], "reason": "cosine 0.83 (Chips / Other)"}]}))
+    (tmp_path / DRAFT_BATCHES).mkdir()
+    (tmp_path / DRAFT_BATCHES / "batch-000.json").write_text(json.dumps(BATCH))
+
+
+def _issue(ids_by_cluster):
+    return {"subtitle": "Sub", "subtitle_alts": ["1", "2", "3", "4", "5"],
+            "clusters": [{"cat": f"c{n}", "title": "T", "title_alts": ["x", "y", "z"],
+                          "items": [_item(i) for i in ids]}
+                         for n, ids in enumerate(ids_by_cluster)],
+            "notes": [], "iterations": 1, "scores": [7.0, 8.5], "feedbacks": ["f", "ok"],
+            "accepted": True}
+
+
+def test_build_issue_batch_includes_duplicates_and_recent(tmp_path):
+    from lib.edition_draft import ISSUE_BATCHES, build_issue_batch
+    _issue_run(tmp_path)
+    path = build_issue_batch(tmp_path, "DOCS-MARKER", ["Frame from last week"])
+    assert path == tmp_path / ISSUE_BATCHES / "batch-000.json"
+    meta = json.loads(path.read_text())
+    assert meta["kind"] == "edition-issue-loop"
+    assert meta["ids"] == [11, 12, 13] and meta["kicker_count"] == K
+    assert meta["max_edits"] == 2 and meta["accept_threshold"] == 8.0
+    assert "iterations" in json.dumps(meta["output_schema"])
+    md = (tmp_path / ISSUE_BATCHES / "batch-000.md").read_text()
+    for marker in ("=== WRITE SYSTEM ===", "=== WRITE USER ===", "=== CRITIQUE SYSTEM ===",
+                   "=== CRITIQUE USER TEMPLATE ===", "=== IMPROVE SYSTEM ===",
+                   "=== IMPROVE USER TEMPLATE ===", "<<ISSUE_JSON>>", "<<FEEDBACK>>"):
+        assert marker in md
+    assert "11, 13" in md and "cosine 0.83 (Chips / Other)" in md
+    assert "Frame from last week" in md
+    assert md.count("DOCS-MARKER") == 1  # docs embedded once, not per template
+    assert '"facts": "Short 11"' in md
+
+
+def test_check_batch_routes_issue_loop(tmp_path):
+    from lib.edition_draft import ISSUE_RESULTS, build_issue_batch
+    _issue_run(tmp_path)
+    build_issue_batch(tmp_path, "DOCS", [])
+    rd = tmp_path / ISSUE_RESULTS
+    rd.mkdir()
+    res = rd / "batch-000.json"
+    run = lambda: subprocess.run([sys.executable, "tools/check_batch.py", str(res)],
+                                 capture_output=True, text=True)
+    res.write_text(json.dumps(_issue([[12, 11], [13]])))
+    ok = run()
+    assert ok.returncode == 0 and "OK (edition-issue-loop)" in ok.stdout, ok.stdout + ok.stderr
+    res.write_text(json.dumps(_issue([[12], [13]])))
+    bad = run()
+    assert bad.returncode == 1 and "missing" in bad.stdout

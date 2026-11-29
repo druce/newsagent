@@ -98,3 +98,72 @@ def test_section_titles_sentence_case_and_sources_normalized():
         text = (cfg.system_prompt + cfg.user_prompt).lower()
         assert "title case" not in text and "china race" not in text
         assert "§2 label table" in text
+
+
+# ── whole-issue loop: edit_edition (write) / critique_edition_issue / improve_edition_issue ──
+
+def _issue_json() -> str:
+    return json.dumps({"subtitle": "Sub", "subtitle_alts": ["1", "2", "3", "4", "5"],
+                       "clusters": [json.loads(_section_json())], "notes": []})
+
+
+def test_issue_prompts_registered():
+    from lib.prompts._dispatch_schemas import EditionIssue
+    for n in ("critique_edition_issue", "improve_edition_issue"):
+        assert get_prompt(n).default_engine == "subagent"
+    assert get_prompt("critique_edition_issue").output_schema is CritiqueResult
+    assert get_prompt("improve_edition_issue").output_schema is EditionIssue
+    assert get_prompt("critique_edition_issue").reasoning_effort == 6
+    assert get_prompt("improve_edition_issue").reasoning_effort == 8
+
+
+def test_edit_edition_prompt_keeps_titles_and_reads_duplicates():
+    from lib.prompts.edit_edition import EDIT_EDITION
+    s = (EDIT_EDITION.system_prompt + EDIT_EDITION.user_prompt).lower()
+    assert "starting point" in s and "duplicate" in s
+    assert "title case" not in s and "sentence case" in s
+
+
+def test_edit_edition_renders_duplicates_and_legacy_default():
+    from lib.prompts.edit_edition import EditEditionInput, render_user_prompt as render_edit
+    base = dict(sections=[{"cat": "c", "items": []}], kicker_count=3,
+                recent_kickers=["Old frame"], docs="DOCS")
+    legacy = render_edit(EditEditionInput(**base))
+    assert "(none flagged)" in legacy and "Old frame" in legacy
+    u = render_edit(EditEditionInput(**base, duplicates=[
+        {"ids": [11, 13], "reason": "cosine 0.83 (Chips / Other)"}]))
+    assert "11, 13" in u and "cosine 0.83 (Chips / Other)" in u
+
+
+def test_issue_critique_user_prompt_renders():
+    from lib.prompts.critique_edition_issue import (
+        CritiqueEditionIssueInput, render_user_prompt as render_ci)
+    u = render_ci(CritiqueEditionIssueInput(issue_json=_issue_json(), kicker_count=4,
+                                            recent_kickers=["Old frame"], docs="DOCS"))
+    assert "Chip Off the Old Block" in u and "Old frame" in u and "DOCS" in u
+    assert "exactly 4" in u and '"score"' in u and '"accept"' in u
+
+
+def test_issue_improve_user_prompt_renders():
+    from lib.prompts.improve_edition_issue import (
+        ImproveEditionIssueInput, render_user_prompt as render_ii)
+    u = render_ii(ImproveEditionIssueInput(issue_json=_issue_json(), feedback="FIX THE LEAD",
+                                           kicker_count=2, recent_kickers=[], docs="DOCS"))
+    assert "Chip Off the Old Block" in u and "FIX THE LEAD" in u and "DOCS" in u
+    assert "exactly 2" in u and '"clusters"' in u and "(none on file)" in u
+
+
+def test_issue_critic_and_improver_rules():
+    for n in ("critique_edition_issue", "improve_edition_issue"):
+        cfg = get_prompt(n)
+        text = (cfg.system_prompt + cfg.user_prompt).lower()
+        assert "never merge" in text and "never drop" in text
+        assert "title case" not in text and "sentence case" in text
+        assert "recent" in text and "subtitle" in text
+
+
+def test_edition_issue_result_schema():
+    from lib.prompts._dispatch_schemas import EditionIssue, EditionIssueResult
+    r = EditionIssueResult.model_validate({**json.loads(_issue_json()), "iterations": 0,
+        "scores": [8.5], "feedbacks": ["ok"], "accepted": True})
+    assert isinstance(r, EditionIssue) and r.scores == [8.5]

@@ -62,6 +62,14 @@ class EditionIssue(BaseModel):
     notes: List[str] = []
 
 
+class EditionIssueResult(EditionIssue):
+    """The whole-issue edit → critique → improve loop: final issue + transcript."""
+    iterations: int
+    scores: List[float]
+    feedbacks: List[str]
+    accepted: bool
+
+
 class EditionMergeAssignment(BaseModel):
     id: int                      # published_articles.id
     cat: str                     # merged working cluster name (not printed)

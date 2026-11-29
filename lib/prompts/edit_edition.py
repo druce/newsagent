@@ -1,8 +1,11 @@
 """edit_edition — the final edit of the newsagent:edition draft (whole issue).
 
-Adapts the rewrite step's whole-newsletter pass: takes every cluster from
-write_edition_section, orders the issue, copy-edits each item against the house
-docs and the pre-send checklist, de-duplicates kicker frames, and writes the subtitle.
+Adapts the rewrite step's whole-newsletter pass: takes every cluster (from
+write_edition_section, or from the edition draft loop with titles already written),
+orders the issue, copy-edits each item against the house docs and the pre-send
+checklist, de-duplicates kicker frames, turns the duplicate shortlist into flags,
+and writes the subtitle. Also the WRITE step of the whole-issue critic loop
+(critique_edition_issue / improve_edition_issue complete it).
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ class EditEditionInput(BaseModel):
     kicker_count: int
     recent_kickers: List[str]
     docs: str
+    duplicates: List[Dict[str, Any]] = []  # [{"ids": [a, b], "reason": "cosine 0.83 (A / B)"}]
 
     @computed_field
     @property
@@ -31,6 +35,13 @@ class EditEditionInput(BaseModel):
     @property
     def recent_kickers_text(self) -> str:
         return "\n".join(f"- {k}" for k in self.recent_kickers) or "(none on file)"
+
+    @computed_field
+    @property
+    def duplicates_text(self) -> str:
+        return "\n".join(
+            f"- ids {', '.join(str(i) for i in d.get('ids', []))}: {d.get('reason', '')}"
+            for d in self.duplicates) or "(none flagged)"
 
     @computed_field
     @property
@@ -81,7 +92,8 @@ THE FINAL EDIT — do these in order, as separate passes over the whole issue:
    - Make sure every item still has exactly the required number of distinct `alt_kickers` that mix the techniques.
 
 4. Title every cluster (house-style §1; calibrate on the gold section titles; voice per style-guide.md).
-   - Each cluster gets a printed `title`: 1–7 words, a pun, title/pop-culture swap, idiom twist or deadpan that captures the cluster as a whole, not just its first item.
+   - A cluster may arrive with a `title` and `title_alts` from the section writer. Keep them as the starting point: refine the title only when the change is clearly better (it clashes with a kicker or another title, repeats a listed frame, or no longer fits after you moved items), and keep exactly {kicker_count} `title_alts`. A cluster that arrives without a title, or that you split, merged or rebuilt, gets a new one.
+   - Each cluster's printed `title` is 1–7 words, a pun, title/pop-culture swap, idiom twist or deadpan that captures the cluster as a whole, not just its first item. Use sentence case like the gold section titles: capitalize only the first word and proper nouns, except where a referenced title's own capitalization is the joke.
    - The title must not reuse the pun word, reference or frame of any kicker in its cluster (especially the first one). No two titles in the issue may share a frame. Nothing may repeat the gold-headlines repeat list or the recent-kickers list.
    - Provide exactly {kicker_count} more in `title_alts`, mixing the techniques, differing in joke and not just wording.
 
@@ -93,8 +105,12 @@ THE FINAL EDIT — do these in order, as separate passes over the whole issue:
 6. Pre-send checklist (§6).
    - Re-check names, source labels and grammar on the final text.
    - Keep or refine the `flag`s: a possible duplicate, or a §5 cut candidate. The editor-in-chief decides on those; you only flag.
+   - Read both items of every pair under POSSIBLE DUPLICATES. Unless they are plainly different stories, set `flag` on the one that comes later in issue order to "possible duplicate of <id of the other>" and keep both items (never merge them). A pair that is plainly two different stories gets no flag.
 
 7. Notes. Put each one-line statement of how you read an ambiguous instruction, plus anything the editor-in-chief must know, in `notes`. Keep it short; an empty list is fine.
+
+POSSIBLE DUPLICATES (item-id pairs whose headlines are close by embedding similarity; a shortlist to check, not a verdict)
+{duplicates_text}
 
 THE DRAFT (JSON: clusters of items)
 {sections_json}

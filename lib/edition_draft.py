@@ -5,6 +5,8 @@ cat becomes one batch that an Opus agent works through: write → critique →
 improve (max_edits=2, stop at accept or score >= 8.0), then writes one
 EditionDraftResult. `apply_drafts` validates every result, writes sections.json,
 and writes merge.json (cross-section duplicate shortlist by cosine similarity).
+`build_issue_batch` then writes the single whole-issue batch: edit_edition →
+critique_edition_issue → improve_edition_issue, same loop, one EditionIssueResult.
 
 Reuses the batch plumbing and item checks from lib/edition.py (the kicker and
 summary word limits are enforced there by `_check_items`).
@@ -21,12 +23,24 @@ from pydantic import ValidationError
 
 from lib.edition import _check_items, _fresh_dir, _write_batch
 from lib.embeddings import embed_texts
-from lib.prompts._dispatch_schemas import EditionDraftResult, EditionSection
+from lib.prompts._dispatch_schemas import EditionDraftResult, EditionIssueResult, EditionSection
+from lib.prompts.critique_edition_issue import (
+    CRITIQUE_EDITION_ISSUE,
+    CritiqueEditionIssueInput,
+)
+from lib.prompts.critique_edition_issue import render_user_prompt as _render_critique_issue
 from lib.prompts.critique_edition_section import (
     CRITIQUE_EDITION_SECTION,
     CritiqueEditionSectionInput,
 )
 from lib.prompts.critique_edition_section import render_user_prompt as _render_critique
+from lib.prompts.edit_edition import EDIT_EDITION, EditEditionInput
+from lib.prompts.edit_edition import render_user_prompt as _render_edit
+from lib.prompts.improve_edition_issue import (
+    IMPROVE_EDITION_ISSUE,
+    ImproveEditionIssueInput,
+)
+from lib.prompts.improve_edition_issue import render_user_prompt as _render_improve_issue
 from lib.prompts.improve_edition_section import (
     IMPROVE_EDITION_SECTION,
     ImproveEditionSectionInput,
@@ -41,6 +55,8 @@ from lib.state import NewsletterAgentState
 
 DRAFT_BATCHES = "edition-draft-batches"
 DRAFT_RESULTS = "edition-draft-results"
+ISSUE_BATCHES = "edition-issue-batches"
+ISSUE_RESULTS = "edition-issue-results"
 DUP_THRESHOLD = 0.70
 MAX_EDITS = 2
 ACCEPT_THRESHOLD = 8.0
@@ -48,6 +64,9 @@ MAX_TITLE_WORDS = 7
 
 _SECTION_PLACEHOLDER = "<<SECTION_JSON>>"
 _FEEDBACK_PLACEHOLDER = "<<FEEDBACK>>"
+_ISSUE_PLACEHOLDER = "<<ISSUE_JSON>>"
+# The docs go into the batch once (in WRITE USER); the templates point back to them.
+_DOCS_POINTER = "(the same docs as under THE DOCS in === WRITE USER === above; not repeated here)"
 
 _LOOP_HEADER = """\
 You are the drafter for ONE edition section (cat: {cat}). The user part has three
@@ -226,3 +245,77 @@ def apply_drafts(run_dir: Path, db_path: str) -> tuple[list[dict], list[str], li
     dups = duplicate_shortlist(rows)
     (run_dir / "merge.json").write_text(json.dumps({"duplicates": dups}, indent=1))
     return sections, [], warnings
+
+
+_ISSUE_LOOP_HEADER = """\
+You are the managing editor doing the final edit of the WHOLE edition issue. The user
+part has three prompts (WRITE, CRITIQUE, IMPROVE), each with a system and user part.
+Run this loop yourself:
+
+1. Edit: follow `=== WRITE SYSTEM ===` and `=== WRITE USER ===` (the final edit:
+   issue order, copy edit, kickers, section titles, subtitle, flags for the possible
+   duplicates, notes) and produce the issue JSON.
+2. Critique: take `=== CRITIQUE SYSTEM ===` and `=== CRITIQUE USER TEMPLATE ===`,
+   substitute your CURRENT issue JSON for `{iss}` in the template, and act as the
+   critic. THE DRAFT in `=== WRITE USER ===` is the incoming draft the critic checks
+   coverage and facts against. Reply with {{"score": 0-10, "feedback": "...",
+   "accept": true|false}}. Record the score and feedback.
+3. Stop if accept is true OR score >= accept_threshold={thr}. Otherwise improve:
+   take `=== IMPROVE SYSTEM ===` and `=== IMPROVE USER TEMPLATE ===`, substitute your
+   current issue JSON for `{iss}` and the critic's feedback for `{fb}`, and produce a
+   revised issue JSON. Then critique again (step 2).
+4. At most max_edits={edits} improvements. After the last improvement, critique once
+   more to get its score, then stop.
+
+The CRITIQUE and IMPROVE templates point back to THE DOCS in `=== WRITE USER ===`
+instead of repeating them; use those docs for every step.
+
+Write the FINAL result to the result file as JSON matching the output schema: the
+issue fields (subtitle, subtitle_alts, clusters, notes) plus `iterations` (number of
+improvements made), `scores` (every critique score, in order), `feedbacks` (every
+critique feedback, in order) and `accepted` (the last critique's accept, or true if
+its score >= {thr}). Every input item id appears exactly once; never merge or drop
+items; never emit links; do not include `facts`.
+
+Output schema:
+{schema}
+"""
+
+
+def build_issue_batch(run_dir: Path, docs: str, recent: list[str]) -> Path:
+    """The single whole-issue loop batch from sections.json + merge.json; returns its .json."""
+    run_dir = Path(run_dir)
+    sections = json.loads((run_dir / "sections.json").read_text())
+    merge_path = run_dir / "merge.json"
+    duplicates = (json.loads(merge_path.read_text()).get("duplicates") or []
+                  if merge_path.exists() else [])
+    kicker_count = int(json.loads(
+        (run_dir / DRAFT_BATCHES / "batch-000.json").read_text())["kicker_count"])
+    write_user = _render_edit(EditEditionInput(
+        sections=sections, kicker_count=kicker_count, recent_kickers=recent,
+        docs=docs, duplicates=duplicates))
+    critique_user = _render_critique_issue(CritiqueEditionIssueInput(
+        issue_json=_ISSUE_PLACEHOLDER, kicker_count=kicker_count,
+        recent_kickers=recent, docs=_DOCS_POINTER))
+    improve_user = _render_improve_issue(ImproveEditionIssueInput(
+        issue_json=_ISSUE_PLACEHOLDER, feedback=_FEEDBACK_PLACEHOLDER,
+        kicker_count=kicker_count, recent_kickers=recent, docs=_DOCS_POINTER))
+    header = _ISSUE_LOOP_HEADER.format(
+        iss=_ISSUE_PLACEHOLDER, fb=_FEEDBACK_PLACEHOLDER, thr=ACCEPT_THRESHOLD,
+        edits=MAX_EDITS, schema=json.dumps(EditionIssueResult.model_json_schema(), indent=1))
+    body = "\n\n".join([
+        "=== WRITE SYSTEM ===\n" + EDIT_EDITION.system_prompt,
+        "=== WRITE USER ===\n" + write_user,
+        "=== CRITIQUE SYSTEM ===\n" + CRITIQUE_EDITION_ISSUE.system_prompt,
+        "=== CRITIQUE USER TEMPLATE ===\n" + critique_user,
+        "=== IMPROVE SYSTEM ===\n" + IMPROVE_EDITION_ISSUE.system_prompt,
+        "=== IMPROVE USER TEMPLATE ===\n" + improve_user,
+    ])
+    meta = {
+        "kind": "edition-issue-loop", "kicker_count": kicker_count,
+        "ids": [it["id"] for sec in sections for it in sec["items"]],
+        "max_edits": MAX_EDITS, "accept_threshold": ACCEPT_THRESHOLD,
+        "output_schema": EditionIssueResult.model_json_schema(),
+    }
+    d = _fresh_dir(run_dir / ISSUE_BATCHES)
+    return _write_batch(d, 0, meta, header, body)
