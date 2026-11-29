@@ -94,6 +94,10 @@ improvements made), `scores` (every critique score, in order), `feedbacks` (ever
 critique feedback, in order) and `accepted` (the last critique's accept, or true if
 its score >= {thr}). Never emit links; items are keyed by `id`.
 
+The house-style docs appear ONCE, under THE DOCS in `=== WRITE USER ===`; the critique and
+improve templates point back to that block instead of repeating it. Apply those same
+docs when critiquing and improving.
+
 Output schema:
 {schema}
 """
@@ -126,10 +130,10 @@ def build_draft_batches(state: NewsletterAgentState, run_dir: Path,
             cat=cat, stories=stories, kicker_count=kicker_count, docs=docs))
         critique_user = _render_critique(CritiqueEditionSectionInput(
             section_json=_SECTION_PLACEHOLDER, stories_json=stories_json,
-            kicker_count=kicker_count, docs=docs))
+            kicker_count=kicker_count, docs=_DOCS_POINTER))
         improve_user = _render_improve(ImproveEditionSectionInput(
             section_json=_SECTION_PLACEHOLDER, feedback=_FEEDBACK_PLACEHOLDER,
-            stories_json=stories_json, kicker_count=kicker_count, docs=docs))
+            stories_json=stories_json, kicker_count=kicker_count, docs=_DOCS_POINTER))
         header = _LOOP_HEADER.format(
             cat=cat, sec=_SECTION_PLACEHOLDER, fb=_FEEDBACK_PLACEHOLDER,
             thr=ACCEPT_THRESHOLD, edits=MAX_EDITS, schema=schema)

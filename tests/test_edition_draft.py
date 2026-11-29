@@ -262,3 +262,13 @@ def test_validate_issue_loop():
     assert any("missing" in e for e in errors)
     _, warnings = validate_issue_loop({**_issue([[11, 12], [13]]), "accepted": False}, batch)
     assert warnings == ["critic never accepted the final issue"]
+
+
+def test_section_batch_embeds_docs_once(tmp_path, tmp_db):
+    st = _state(tmp_db, [_entry(11, "Chips", 5.0)])
+    build_draft_batches(st, tmp_path, K, "DOCS-MARKER")
+    md = (tmp_path / DRAFT_BATCHES / "batch-000.md").read_text()
+    assert md.count("DOCS-MARKER") == 1
+    assert md.index("DOCS-MARKER") < md.index("\n=== CRITIQUE SYSTEM ===\n")
+    crit = md.split("=== CRITIQUE USER TEMPLATE ===")[1].split("=== IMPROVE SYSTEM ===")[0]
+    assert "same docs as under THE DOCS in === WRITE USER ===" in crit
