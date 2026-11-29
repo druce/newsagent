@@ -15,22 +15,12 @@ from typing import List
 import click
 import numpy as np
 
-from lib.embeddings import embed_texts
+from lib.embeddings import body_embedding_text, embed_texts, read_body
 from lib.state import NewsletterAgentState
 from lib.steplog import step_log
 
 
 _SIM_THRESHOLD = 0.95
-# text-embedding-3-large supports up to 8192 tokens; ~4 chars/token ⇒ truncate
-# bodies to ~24k chars to leave headroom and keep payloads small.
-_MAX_TEXT_CHARS = 24_000
-
-
-def _read_body(path: str) -> str:
-    try:
-        return Path(path).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
 
 
 def _cosine_matrix(vectors: List[List[float]]) -> np.ndarray:
@@ -133,12 +123,11 @@ def cli(db_path: str, session_id: str, threshold: float) -> None:
         path = h.get("text_path")
         if not path:
             continue
-        body = _read_body(path)
+        body = read_body(path)
         if not body:
             continue
         candidates.append(h)
-        # Prepend title so very short bodies still get topical signal.
-        texts.append((h.get("title", "") + "\n\n" + body)[:_MAX_TEXT_CHARS])
+        texts.append(body_embedding_text(h.get("title", ""), path, ""))
 
     state.start_step("dedupe")
     state.save_checkpoint("dedupe")

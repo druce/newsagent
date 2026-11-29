@@ -256,11 +256,18 @@ class NewsletterAgentState(WorkflowState):
     def list_recent_sessions(
         cls, db_path: str, limit: int = 10,
         updated_after: Optional[datetime] = None,
+        include_edition: bool = False,
     ) -> List[str]:
+        """Newest sessions first. Synthetic `edition-*` sessions are skipped
+        (so they never become a "most recent session" default) unless asked."""
         with sqlite3.connect(db_path) as conn:
-            return AgentState.list_sessions(
-                conn, updated_after=updated_after, n_records=limit
-            )
+            if include_edition:
+                return AgentState.list_sessions(
+                    conn, updated_after=updated_after, n_records=limit)
+            # Over-fetch to the full list, then filter, so `limit` counts real sessions.
+            sids = AgentState.list_sessions(
+                conn, updated_after=updated_after, n_records=None)
+        return [s for s in sids if not s.startswith("edition-")][:limit]
 
     # ---- status ----
 

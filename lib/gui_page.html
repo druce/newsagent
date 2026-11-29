@@ -342,7 +342,7 @@ function colorLog(text) {
 
 async function loadSessions() {
   const rows = await api("/api/sessions");
-  if (!sid && rows.length) sid = rows[0].session_id;
+  if (!sid) { const d = rows.find(r => !r.edition); if (d) sid = d.session_id; }
   $("sessions").innerHTML = rows.map(r => `<option ${r.session_id===sid?"selected":""}>${esc(r.session_id)}</option>`).join("");
 }
 

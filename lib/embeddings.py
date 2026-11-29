@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import os
 import re
-from typing import List
+from pathlib import Path
+from typing import List, Optional
 
 from openai import OpenAI
 
@@ -24,6 +25,29 @@ _MAX_CHARS_PER_REQUEST = 1_000_000
 # chars/token and still blow the cap; on that 400 we halve the offending
 # input and retry rather than fail the whole step.
 _TOO_LONG_RE = re.compile(r"Invalid 'input\[(\d+)\]': maximum input length")
+
+
+def read_body(path: Optional[str]) -> str:
+    """Downloaded article text, or "" when the path is unset/unreadable."""
+    if not path:
+        return ""
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def body_embedding_text(
+    title: str, text_path: Optional[str], fallback: str, max_chars: int = 24_000,
+) -> str:
+    """Text to embed for an article: title + full body when the downloaded file
+    is readable and non-empty (capped at max_chars, ~4 chars/token under the
+    8192-token limit), else title + fallback (e.g. the summary)."""
+    body = read_body(text_path)
+    if body:
+        # Title first so very short bodies still carry topical signal.
+        return (title + "\n\n" + body)[:max_chars]
+    return (title + "\n" + fallback).strip()
 
 
 def embed_texts(

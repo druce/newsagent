@@ -62,7 +62,8 @@ def list_sessions(db_path: str, n: int = 30) -> list[dict[str, Any]]:
         rows = conn.execute(
             "SELECT session_id, MAX(updated_at) AS u, COUNT(*) FROM agent_state "
             "GROUP BY session_id ORDER BY u DESC LIMIT ?", (n,)).fetchall()
-    return [{"session_id": r[0], "updated_at": r[1], "checkpoints": r[2]} for r in rows]
+    return [{"session_id": r[0], "updated_at": r[1], "checkpoints": r[2],
+             "edition": r[0].startswith("edition-")} for r in rows]
 
 
 _cache_lock = threading.Lock()
