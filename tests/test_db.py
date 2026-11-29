@@ -273,3 +273,36 @@ def test_mark_published_stamps_only_session_selected_unstamped(tmp_db):
         "https://e.com/3": "2026-01-01T00:00:00",
         "https://e.com/4": None,
     }
+
+
+def test_migration_adds_text_path_and_manual_and_backfills_manual(tmp_path):
+    db = str(tmp_path / "x.db")
+    # old-shape table: no text_path/manual; one unrated (hand-added) and one rated row
+    with sqlite3.connect(db) as c:
+        c.execute("CREATE TABLE published_articles (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                  "session_id TEXT NOT NULL, url TEXT NOT NULL, title TEXT, short_summary TEXT, "
+                  "embedding TEXT, published_at TEXT, site_name TEXT, cat TEXT, "
+                  "selected INTEGER NOT NULL DEFAULT 1, summary TEXT, rating REAL)")
+        c.execute("INSERT INTO published_articles (session_id,url,rating) VALUES ('s','u1',NULL)")
+        c.execute("INSERT INTO published_articles (session_id,url,rating) VALUES ('s','u2',2.0)")
+    init_db(db)
+    with sqlite3.connect(db) as c:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(published_articles)")}
+        assert {"text_path", "manual"} <= cols
+        assert dict(c.execute("SELECT url, manual FROM published_articles")) == {"u1": 1, "u2": 0}
+    init_db(db)  # idempotent: second run must not re-flag rows
+    with sqlite3.connect(db) as c:
+        c.execute("UPDATE published_articles SET manual=0 WHERE url='u1'")
+    init_db(db)
+    with sqlite3.connect(db) as c:
+        assert c.execute("SELECT manual FROM published_articles WHERE url='u1'").fetchone()[0] == 0
+
+
+def test_upsert_writes_text_path_and_keeps_manual(tmp_db):
+    init_db(tmp_db)
+    with sqlite3.connect(tmp_db) as c:
+        c.execute("INSERT INTO published_articles (session_id,url,manual) VALUES ('s','u',1)")
+        PublishedArticle(session_id="s2", url="u", text_path="download/a.txt").upsert(c)
+        c.commit()
+        assert c.execute("SELECT text_path, manual FROM published_articles WHERE url='u'"
+                         ).fetchone() == ("download/a.txt", 1)

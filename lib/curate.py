@@ -172,8 +172,8 @@ def create_article(db_path: str, url: str, short_summary: str, site_name: str = 
         try:
             cur = conn.execute(
                 "INSERT INTO published_articles (session_id, url, title, "
-                "short_summary, summary, site_name, cat, rating, selected) "
-                "VALUES (?, ?, ?, ?, '', ?, 'Other', NULL, 1)",
+                "short_summary, summary, site_name, cat, rating, selected, manual) "
+                "VALUES (?, ?, ?, ?, '', ?, 'Other', NULL, 1, 1)",
                 (session, url, short_summary, short_summary,
                  (site_name or "").strip() or domain_source(url)),
             )

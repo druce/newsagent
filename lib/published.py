@@ -70,6 +70,7 @@ def record_session_articles(
             site_name=site_name,
             cat=cat,
             rating=rating,
+            text_path=h.get("text_path"),
             selected=it is not None,
             published_at=published_at if it is not None else None,
         )

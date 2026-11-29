@@ -80,7 +80,9 @@ _SCHEMA_STATEMENTS = [
         bsky_status TEXT NOT NULL DEFAULT 'none',
         bsky_uri TEXT,
         bsky_error TEXT,
-        bsky_attempts INTEGER NOT NULL DEFAULT 0
+        bsky_attempts INTEGER NOT NULL DEFAULT 0,
+        text_path TEXT,
+        manual INTEGER NOT NULL DEFAULT 0
     )
     """,
     """
@@ -154,6 +156,8 @@ _PUBLISHED_ARTICLES_NEW_COLUMNS = (
     ("bsky_uri", "TEXT"),
     ("bsky_error", "TEXT"),
     ("bsky_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("text_path", "TEXT"),
+    ("manual", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 
@@ -178,6 +182,12 @@ def _migrate_published_articles(conn: sqlite3.Connection) -> None:
     for name, decl in _PUBLISHED_ARTICLES_NEW_COLUMNS:
         if name not in cols:
             conn.execute(f"ALTER TABLE published_articles ADD COLUMN {name} {decl}")
+            if name == "manual":
+                # Hand-added (curate page) rows are the unrated ones; flag them
+                # once, only when the column is first created.
+                conn.execute(
+                    "UPDATE published_articles SET manual=1 WHERE rating IS NULL"
+                )
     if not _has_unique_url_index(conn):
         conn.execute(
             """
@@ -402,9 +412,9 @@ class PublishedArticle:
     """One rated article, one row per url (UNIQUE).
 
     Written by `select` for every rated article of a session (`selected=1` for
-    the MMR picks, which alone carry an embedding); `send` stamps
-    `published_at`. So "published" ⇔ `selected=1 AND published_at IS NOT NULL`
-    — exactly what `recent()` returns to `crossdedupe`. `embedding` is the
+    the MMR picks, which alone carry an embedding). "Published" now means "ran
+    in an edition" (`newsagent:edition` stamps `published_at`; `send` doesn't):
+    `selected=1 AND published_at IS NOT NULL` — exactly what `recent()` returns to `crossdedupe`. `embedding` is the
     OpenAI text-embedding-3-large vector of `title + short_summary`.
 
     The `bsky_*` columns are written by `lib.bsky_queue.published`
@@ -426,17 +436,18 @@ class PublishedArticle:
     bsky_uri: Optional[str] = None
     bsky_error: Optional[str] = None
     bsky_attempts: int = 0
+    text_path: Optional[str] = None
     id: Optional[int] = None
 
     _COLS = ("session_id, url, title, short_summary, embedding, published_at, "
-             "site_name, cat, selected, summary, rating")
+             "site_name, cat, selected, summary, rating, text_path")
 
     def _values(self) -> tuple:
         return (
             self.session_id, self.url, self.title, self.short_summary,
             json.dumps(self.embedding) if self.embedding is not None else None,
             self.published_at, self.site_name, self.cat,
-            1 if self.selected else 0, self.summary, self.rating,
+            1 if self.selected else 0, self.summary, self.rating, self.text_path,
         )
 
     def upsert(self, conn: sqlite3.Connection) -> None:
@@ -445,13 +456,13 @@ class PublishedArticle:
         frozen at its first publication. Never touches `bsky_*`. No commit."""
         conn.execute(
             f"INSERT INTO published_articles ({self._COLS}) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(url) DO UPDATE SET "
             "session_id=excluded.session_id, title=excluded.title, "
             "short_summary=excluded.short_summary, embedding=excluded.embedding, "
             "published_at=excluded.published_at, site_name=excluded.site_name, "
             "cat=excluded.cat, selected=excluded.selected, summary=excluded.summary, "
-            "rating=excluded.rating "
+            "rating=excluded.rating, text_path=excluded.text_path "
             "WHERE published_articles.published_at IS NULL",
             self._values(),
         )
@@ -514,7 +525,7 @@ class PublishedArticle:
         rows = conn.execute(
             "SELECT id, session_id, url, title, short_summary, embedding, "
             "published_at, site_name, cat, selected, summary, rating, "
-            "bsky_status, bsky_uri, bsky_error, bsky_attempts "
+            "bsky_status, bsky_uri, bsky_error, bsky_attempts, text_path "
             "FROM published_articles WHERE published_at >= ? AND selected = 1 "
             "ORDER BY published_at DESC",
             (_iso(since),),
@@ -526,6 +537,6 @@ class PublishedArticle:
                 short_summary=r[4], embedding=json.loads(r[5]) if r[5] else None,
                 published_at=r[6], site_name=r[7], cat=r[8], selected=bool(r[9]),
                 summary=r[10], rating=r[11], bsky_status=r[12], bsky_uri=r[13],
-                bsky_error=r[14], bsky_attempts=r[15],
+                bsky_error=r[14], bsky_attempts=r[15], text_path=r[16],
             ))
         return out

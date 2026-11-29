@@ -279,3 +279,9 @@ def test_update_collapses_internal_whitespace(tmp_db):
     aid = _insert(tmp_db)
     r = update_article(tmp_db, aid, "https://a.com/q", "Line one\n  line   two", "")
     assert r["short_summary"] == "Line one line two"
+
+
+def test_add_story_sets_manual(tmp_db):
+    _insert(tmp_db, session_id=IN_SID)
+    r = create_article(tmp_db, "https://www.reuters.com/m", "Head", "")
+    assert _raw(tmp_db, r["id"], ["manual"]) == (1,)

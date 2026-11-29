@@ -126,3 +126,11 @@ def test_rerun_with_changed_selection_updates_and_prunes(tmp_db):
     assert rows["https://e.com/0"]["selected"] == 0
     assert rows["https://e.com/0"]["embedding"] is None
     assert rows["https://e.com/1"]["selected"] == 1
+
+
+def test_record_session_articles_writes_text_path(tmp_db):
+    state = _state(tmp_db)
+    state.headline_data[0]["text_path"] = "download/abc.txt"
+    with patch("lib.published.embed_texts", side_effect=lambda t: [[0.1] for _ in t]):
+        record_session_articles(state, "s1", tmp_db)
+    assert _rows(tmp_db)["https://e.com/0"]["text_path"] == "download/abc.txt"
