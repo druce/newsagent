@@ -270,5 +270,5 @@ def test_section_batch_embeds_docs_once(tmp_path, tmp_db):
     md = (tmp_path / DRAFT_BATCHES / "batch-000.md").read_text()
     assert md.count("DOCS-MARKER") == 1
     assert md.index("DOCS-MARKER") < md.index("\n=== CRITIQUE SYSTEM ===\n")
-    crit = md.split("=== CRITIQUE USER TEMPLATE ===")[1].split("=== IMPROVE SYSTEM ===")[0]
+    crit = md.split("\n=== CRITIQUE USER TEMPLATE ===\n")[1].split("\n=== IMPROVE SYSTEM ===\n")[0]
     assert "same docs as under THE DOCS in === WRITE USER ===" in crit
