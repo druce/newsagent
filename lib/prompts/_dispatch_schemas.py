@@ -47,6 +47,14 @@ class EditionSection(BaseModel):
     title_alts: List[str] = []
 
 
+class EditionDraftResult(EditionSection):
+    """One section's write → critique → improve loop: final section + transcript."""
+    iterations: int
+    scores: List[float]
+    feedbacks: List[str]
+    accepted: bool
+
+
 class EditionIssue(BaseModel):
     subtitle: str
     subtitle_alts: List[str]
