@@ -39,7 +39,7 @@ def test_output_schemas():
 
 def test_write_prompt_states_rules():
     s = get_prompt("write_edition_draft_section").system_prompt
-    for needle in ("25 words", "Title Case", "7 words", "never merge", "never drop", "flag"):
+    for needle in ("25 words", "sentence case", "7 words", "never merge", "never drop", "flag"):
         assert needle.lower() in s.lower()
 
 
@@ -90,3 +90,11 @@ def test_edition_draft_result_schema_roundtrip():
         "items": [], "iterations": 1, "scores": [8.5], "feedbacks": ["ok"], "accepted": True})
     assert isinstance(r, EditionSection)
     assert r.scores == [8.5] and r.accepted is True
+
+
+def test_section_titles_sentence_case_and_sources_normalized():
+    for n in _NAMES:
+        cfg = get_prompt(n)
+        text = (cfg.system_prompt + cfg.user_prompt).lower()
+        assert "title case" not in text and "china race" not in text
+        assert "§2 label table" in text

@@ -37,16 +37,17 @@ THE SECTION RULES
 
 For the section, you WILL check:
 1. Coverage: every input story `id` appears exactly once; no id is missing, repeated or invented; no item contains a URL. Name any violation by id.
-2. Facts: every summary states only what the input story supports (`title`, `short_summary`, `summary`); no invented numbers, names or quotes. `source` matches the given label.
+2. Facts: every summary states only what the input story supports (`title`, `short_summary`, `summary`); no invented numbers, names or quotes.
+2b. Source labels: judge each `source` against the house-style §2 label table and the story's actual publication (from its given raw `source`), not by string equality. Flag a domain, page title, section tag, typo, or a form the table says not to use, and give the correct label.
 3. Summaries: at most 25 words (count them and name every one over), sentence case, active voice, actor first, crisp and specific, no hype or jargon, no source attribution (outlet or medium) anywhere, house-style §3 mechanics.
 4. Kickers: judge each against the gold kickers in the docs. Does it land on its own and get funnier after the summary? Flag labels instead of jokes, generic AI wordplay, kickers that need a fact the summary omits, jokes aimed at the people harmed, pun words repeated in the summary, frames shared between kickers or taken from the gold-headlines repeat list, and kickers over 7 words. Check that every item has exactly the required number of distinct `alt_kickers` that mix the techniques.
-5. Title: captures the section's dominant theme (count x rating), at most 7 words, Title Case, punny but clear, does not reuse a kicker's pun word or frame; exactly the required number of `title_alts` that differ in joke.
+5. Title: captures the section's dominant theme (count x rating), at most 7 words, sentence case like the gold section titles (do not penalize sentence case; capitalizing every word is wrong unless a referenced title's own capitalization is the joke), punny but clear, does not reuse a kicker's pun word or frame; exactly the required number of `title_alts` that differ in joke.
 6. Order: most consequential first, follow-ups and contrasts next, forward-looking or lighter items last.
 7. Flags: off-topic, weak (rating < 3), same-event and no-content items carry a short `flag` with the reason; items without such a problem have `flag` null.
 
 You will NOT:
 - Recommend merging stories or dropping stories. Never merge, never drop: if an item is a duplicate, off-topic or weak, the fix is a `flag`, not a removal.
-- Recommend adding new information, content or sources, or changing ids or source labels.
+- Recommend adding new information, content or sources, or changing ids. (Normalizing a source label per §2 is allowed.)
 
 Score the section 0-10 across coverage, facts, summary quality, kicker and title quality, and ordering. Any missing, repeated or invented id, invented fact, or URL caps the score at 4.
 Set `accept` to true only when nothing material is left to fix (minor taste quibbles don't count); otherwise false, with every edit listed in `feedback`."""

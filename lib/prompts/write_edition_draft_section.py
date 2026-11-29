@@ -1,6 +1,6 @@
 """write_edition_draft_section — first draft of one edition section (critic loop, step 1).
 
-Combines write_section's section rules (punny Title Case title, short specific
+Combines write_section's section rules (punny sentence-case title, short specific
 headlines, narrative order) with write_edition_section's house-style item format
 (kicker + summary + source label + alt kickers, keyed by published_articles.id).
 Unlike write_section it never merges or drops stories: it flags them instead.
@@ -48,14 +48,14 @@ SECTION_RULES = """\
 1. Section title (`title`)
 - Infer the dominant, unifying theme of the stories, weighted by count x rating — the section as a whole, not just its first item.
 - Write a punchy/punny title of at most 7 words: a pun, title/pop-culture swap, idiom twist or deadpan, calibrated on the gold section titles in the docs.
-- Section titles use Title Case (Capitalize Each Main Word), e.g. "Chips, Drones, and the China Race". This differs from item summaries, which use sentence case.
+- Section titles use sentence case, like the gold section titles ("Recursive fundraising", "Bend it like Bengio"): capitalize only the first word and proper nouns, except where a referenced title's own capitalization is the joke.
 - The title must not reuse the pun word, reference or frame of any kicker in the section (especially the first one), nor anything on the gold-headlines repeat list.
 - `title_alts`: exactly the required number of alternative titles, same rules, mixing the techniques and differing in joke, not just wording.
 
 2. Item summaries (`summary` — this is the headline)
 - One crisp, specific, factual sentence in active voice, actor first, present tense, no terminal period: who did what, plus the single most striking specific (key number, date or named entity when present).
 - At most 25 words, aim for 10–20. COUNT THE WORDS of every summary before output and rewrite any over 25. Long summaries are the single most common review failure — when in doubt, cut a clause, not the specific. Drop backstory, second facts, "who previously…" modifiers, lists and secondary names; avoid semicolons.
-- Sentence case (capitalize only the first word and proper nouns). Never Title Case or all caps.
+- Sentence case (capitalize only the first word and proper nouns). Never capitalize every word or use all caps.
 - No clickbait, hype words ("groundbreaking," "revolutionary") or jargon; gloss or drop any term a general tech reader wouldn't know.
 - No source attribution anywhere in it: never name the outlet or medium ("Reuters reports", "a blog post argues", "according to a new article"). Only people and institutions that are part of the story may be named.
 - Start from `short_summary` and make it shorter; use the `summary` bullets only to check facts and pick the best specific. Every fact, number and name must appear in the input. If `short_summary` and `summary` are empty or "no content" (failed download), build the item from `title` alone, add nothing beyond it, and set `flag` to "no content: summary from headline only".
@@ -66,7 +66,7 @@ SECTION_RULES = """\
 - Keep the pun word out of the summary (reword the summary, not the facts). No two kickers in the section may share a pun word or frame, and none may use a frame on the gold-headlines repeat list.
 - `alt_kickers`: exactly the required number, mixing the techniques, differing in joke, not just wording.
 
-4. Source label (`source`): copy the story's given `source` label unchanged; it is already the publication name per the house-style §2 label table.
+4. Source label (`source`): the given `source` is the raw site name and may be a domain, page title or section tag ("nytimes.com", "theregister", "TNW | Openai"). Normalize it to the publication's name per the house-style §2 label table: domain → publication name ("The New York Times", "The Register", "TNW"), fix typos, drop section tags, and use the table's listed forms where it names one. Never invent a publication the story doesn't come from.
 
 5. Narrative order: arrange the items for a logical, compelling flow — the biggest, most consequential story first, then related follow-ups and contrasts, and forward-looking or lighter items last.
 
