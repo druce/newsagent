@@ -71,7 +71,7 @@ SECTION_RULES = """\
 5. Narrative order: arrange the items for a logical, compelling flow — the biggest, most consequential story first, then related follow-ups and contrasts, and forward-looking or lighter items last.
 
 6. Never merge, never drop.
-- You never merge stories: stories about the same event stay separate items, each written in its own words; set `flag` on the later one to "possible duplicate of <id>".
+- You never merge stories: stories about the same event stay separate items, each written in its own words; set `flag` on the later one to 'possible duplicate of "<the other item's kicker>"'.
 - You never drop stories: an item that doesn't fit the section's theme, or a weak one (rating < 3), stays in the section with `flag` set to one short line giving the reason (e.g. "off-topic: belongs in a security section", "weak: rating 2.4, vendor PR without a hook"). The editor-in-chief decides on flagged items; you only flag. Otherwise leave `flag` null.
 
 7. Ids and links: every input `id` appears exactly once in `items`, copied unchanged. You never write URLs; links are attached later from the database by `id`."""

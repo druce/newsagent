@@ -149,7 +149,7 @@ def test_apply_drafts_writes_sections_and_duplicates(tmp_path, tmp_db, monkeypat
     dups = json.loads((tmp_path / "merge.json").read_text())["duplicates"]
     # 11 and 12 are identical (1.0); 13 is ~0.99 to both
     assert [d["ids"] for d in dups] == [[11, 12], [11, 13], [12, 13]]
-    assert dups[0]["reason"] == "cosine 1.00 (Chips / Chips)"
+    assert dups[0]["reason"] == "cosine 1.00"
 
 
 def test_duplicate_shortlist_below_threshold_empty():
@@ -272,3 +272,21 @@ def test_section_batch_embeds_docs_once(tmp_path, tmp_db):
     assert md.index("DOCS-MARKER") < md.index("\n=== CRITIQUE SYSTEM ===\n")
     crit = md.split("\n=== CRITIQUE USER TEMPLATE ===\n")[1].split("\n=== IMPROVE SYSTEM ===\n")[0]
     assert "same docs as under THE DOCS in === WRITE USER ===" in crit
+
+
+def test_rebuilding_batches_clears_stale_results(tmp_path, tmp_db):
+    from lib.edition_draft import DRAFT_RESULTS, ISSUE_BATCHES, ISSUE_RESULTS, build_issue_batch
+    st = _state(tmp_db, [_entry(11, "Chips", 5.0)])
+    stale = tmp_path / DRAFT_RESULTS / "batch-000.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("{}")
+    build_draft_batches(st, tmp_path, K, "DOCS")
+    assert not stale.exists()
+    tmp_path = tmp_path / "issue"
+    tmp_path.mkdir()
+    _issue_run(tmp_path)
+    stale2 = tmp_path / ISSUE_RESULTS / "batch-000.json"
+    stale2.parent.mkdir(parents=True)
+    stale2.write_text("{}")
+    build_issue_batch(tmp_path, "DOCS", [])
+    assert not stale2.exists() and (tmp_path / ISSUE_BATCHES / "batch-000.json").exists()

@@ -86,3 +86,24 @@ def test_rebuild_reports_unmatched_urls_and_unescapes(db, tmp_path):
     _row(db, "https://a.com/x(y)")
     r = rebuild_published(db, tmp_path, NOW)
     assert r["unmatched_urls"] == ["https://nope.com/n"] and r["stamped"] == 1
+
+
+def test_rebuild_uses_only_last_file_per_date(db, tmp_path):
+    _md(tmp_path, "edition-2026-11-28-070000.md", "https://a.com/x", "https://b.com/test")
+    _md(tmp_path, "edition-2026-11-28-100729.md", "https://a.com/x")
+    _row(db, "https://a.com/x")
+    _row(db, "https://b.com/test")
+    r = rebuild_published(db, tmp_path, NOW, write=True)
+    assert r["skipped_files"] == ["edition-2026-11-28-070000.md"]
+    assert list(r["editions"]) == ["edition-2026-11-28-100729.md"]
+    assert _pub(db, "https://a.com/x")[0] == "2026-11-28T10:07:29"
+    assert _pub(db, "https://b.com/test")[0] is None
+
+
+def test_rebuild_matches_literal_percent_urls_without_decoding(db, tmp_path):
+    # the md carries the href form; a db url with a literal %28 matches it as-is
+    # (decoding the md side would turn it into "(" and miss).
+    _md(tmp_path, "edition-2026-11-28-100729.md", "https://a.com/p%28q")
+    _row(db, "https://a.com/p%28q")
+    r = rebuild_published(db, tmp_path, NOW, write=True)
+    assert r["stamped"] == 1 and r["unmatched_urls"] == []

@@ -20,7 +20,8 @@ from lib.state import NewsletterAgentState
               help="Max sessions to display")
 def cli(db_path: str, limit: int) -> None:
     """List the most recent sessions."""
-    recents = NewsletterAgentState.list_recent_sessions(db_path, limit=limit)
+    recents = NewsletterAgentState.list_recent_sessions(
+        db_path, limit=limit, include_edition=True)
     if not recents:
         click.echo("No sessions found.")
         return

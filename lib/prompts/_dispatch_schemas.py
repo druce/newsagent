@@ -37,7 +37,7 @@ class EditionItem(BaseModel):
     summary: str
     source: str
     alt_kickers: List[str]
-    flag: Optional[str] = None   # e.g. "possible duplicate of 123"; never a drop
+    flag: Optional[str] = None   # e.g. 'possible duplicate of "<kicker>"'; never a drop
 
 
 class EditionSection(BaseModel):

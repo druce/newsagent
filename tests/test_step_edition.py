@@ -103,6 +103,19 @@ def test_prepare_with_no_picks(tmp_db, env):
     assert res.exit_code == 1 and "no selected articles" in res.output
 
 
+def test_prepare_migrates_old_shape_db(tmp_path, env):
+    db = str(tmp_path / "old.db")
+    with sqlite3.connect(db) as c:  # pre-migration table: no text_path / manual
+        c.execute("CREATE TABLE published_articles (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                  "session_id TEXT NOT NULL, url TEXT NOT NULL, title TEXT, "
+                  "short_summary TEXT, embedding TEXT, published_at TEXT, site_name TEXT, "
+                  "cat TEXT, selected INTEGER NOT NULL DEFAULT 1, summary TEXT, rating REAL)")
+        c.execute("INSERT INTO published_articles (session_id, url, title, rating) "
+                  "VALUES (?, 'https://a.com/1', 'T', 1.0)", (SID_IN,))
+    res, sid = _prepare(db)
+    assert sid.startswith("edition-") and "1 curated" in res.output
+
+
 def test_prepare_drafts_requires_select_complete(tmp_db, env):
     _insert(tmp_db, url="https://a.com/1")
     _, sid = _prepare(tmp_db)
@@ -170,7 +183,7 @@ def test_apply_edit_prints_published_and_cut_lines(tmp_db, env):
 def test_apply_drafts_and_edit_render_duplicate_notes(tmp_db, env):
     (a, b), sid, res = _through_drafts(tmp_db, env, n=2)
     assert "1 possible duplicate pair(s)." in res.output
-    assert f"duplicate? ids [{a}, {b}]: cosine 1.00 (AI / AI)" in res.output
+    assert f"duplicate? ids [{a}, {b}]: cosine 1.00" in res.output
     rd = env / "runs" / sid / "edition-issue-results"
     rd.mkdir()
     (rd / "batch-000.json").write_text(json.dumps(
@@ -181,10 +194,10 @@ def test_apply_drafts_and_edit_render_duplicate_notes(tmp_db, env):
     res = CliRunner().invoke(step.cli, ["--apply-edit", sid, "--db", tmp_db, "--no-images"])
     assert res.exit_code == 0, res.output
     assert ('note: possible duplicates: "Board stiff" / "Jen and done" '
-            '(cosine 1.00 (AI / AI))') in res.output
+            '(cosine 1.00)') in res.output
     md = (env / "out" / "latest-edition.md").read_text()
-    assert '- Possible duplicate: "Jen and done" (cosine 1.00 (AI / AI))' in md
-    assert '- Possible duplicate: "Board stiff" (cosine 1.00 (AI / AI))' in md
+    assert '- Possible duplicate: "Jen and done" (cosine 1.00)' in md
+    assert '- Possible duplicate: "Board stiff" (cosine 1.00)' in md
 
 
 def test_apply_edit_without_result(tmp_db, env):

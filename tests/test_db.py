@@ -255,26 +255,6 @@ def test_upsert_session_prunes_stale_unpublished_rows(tmp_db):
     assert got == [("https://e.com/1", 0), ("https://e.com/3", 0)]
 
 
-def test_mark_published_stamps_only_session_selected_unstamped(tmp_db):
-    init_db(tmp_db)
-    with sqlite3.connect(tmp_db) as conn:
-        PublishedArticle(session_id="s1", url="https://e.com/1").insert(conn)
-        PublishedArticle(session_id="s1", url="https://e.com/2", selected=False).insert(conn)
-        PublishedArticle(session_id="s1", url="https://e.com/3",
-                         published_at="2026-01-01T00:00:00").insert(conn)
-        PublishedArticle(session_id="s2", url="https://e.com/4").insert(conn)
-        n = PublishedArticle.mark_published(conn, "s1", "2026-09-10T07:00:00")
-        assert PublishedArticle.session_count(conn, "s1") == 3
-        got = dict(conn.execute("SELECT url, published_at FROM published_articles"))
-    assert n == 1
-    assert got == {
-        "https://e.com/1": "2026-09-10T07:00:00",
-        "https://e.com/2": None,
-        "https://e.com/3": "2026-01-01T00:00:00",
-        "https://e.com/4": None,
-    }
-
-
 def test_migration_adds_text_path_and_manual_and_backfills_manual(tmp_path):
     db = str(tmp_path / "x.db")
     # old-shape table: no text_path/manual; one unrated (hand-added) and one rated row

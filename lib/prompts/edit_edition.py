@@ -24,7 +24,7 @@ class EditEditionInput(BaseModel):
     kicker_count: int
     recent_kickers: List[str]
     docs: str
-    duplicates: List[Dict[str, Any]] = []  # [{"ids": [a, b], "reason": "cosine 0.83 (A / B)"}]
+    duplicates: List[Dict[str, Any]] = []  # [{"ids": [a, b], "reason": "cosine 0.83"}]
 
     @computed_field
     @property
@@ -105,7 +105,7 @@ THE FINAL EDIT — do these in order, as separate passes over the whole issue:
 6. Pre-send checklist (§6).
    - Re-check names, source labels and grammar on the final text.
    - Keep or refine the `flag`s: a possible duplicate, or a §5 cut candidate. The editor-in-chief decides on those; you only flag.
-   - Read both items of every pair under POSSIBLE DUPLICATES. Unless they are plainly different stories, set `flag` on the one that comes later in issue order to "possible duplicate of <id of the other>" and keep both items (never merge them). A pair that is plainly two different stories gets no flag.
+   - Read both items of every pair under POSSIBLE DUPLICATES. Unless they are plainly different stories, set `flag` on the one that comes later in issue order to `possible duplicate of "<the other item's kicker>"` and keep both items (never merge them). A pair that is plainly two different stories gets no flag.
 
 7. Notes. Put each one-line statement of how you read an ambiguous instruction, plus anything the editor-in-chief must know, in `notes`. Keep it short; an empty list is fine.
 

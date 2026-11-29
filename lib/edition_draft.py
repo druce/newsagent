@@ -112,11 +112,19 @@ def _ordered_cats(data: list[dict[str, Any]]) -> list[str]:
     return sorted(best, key=lambda c: (c == "Other", -best[c]))
 
 
+def _clear_results(d: Path) -> None:
+    """Drop stale batch-* results so a re-run's old output can't validate."""
+    if d.exists():
+        for p in d.glob("batch-*"):
+            p.unlink()
+
+
 def build_draft_batches(state: NewsletterAgentState, run_dir: Path,
                         kicker_count: int, docs: str) -> list[Path]:
     """One batch per cat (best rating first, Other last); returns batch-NNN.json paths."""
     data = state.newsletter_section_data
     d = _fresh_dir(Path(run_dir) / DRAFT_BATCHES)
+    _clear_results(Path(run_dir) / DRAFT_RESULTS)
     schema = json.dumps(EditionDraftResult.model_json_schema(), indent=1)
     paths = []
     for idx, cat in enumerate(_ordered_cats(data)):
@@ -194,7 +202,7 @@ def duplicate_shortlist(rows: list[dict], threshold: float = DUP_THRESHOLD) -> l
              if sims[i, j] >= threshold]
     found.sort(key=lambda t: -t[0])
     return [{"ids": [rows[i]["id"], rows[j]["id"]],
-             "reason": f'cosine {s:.2f} ({rows[i].get("cat")} / {rows[j].get("cat")})'}
+             "reason": f"cosine {s:.2f}"}
             for s, i, j in found]
 
 
@@ -325,6 +333,7 @@ def build_issue_batch(run_dir: Path, docs: str, recent: list[str]) -> Path:
         "output_schema": EditionIssueResult.model_json_schema(),
     }
     d = _fresh_dir(run_dir / ISSUE_BATCHES)
+    _clear_results(run_dir / ISSUE_RESULTS)
     return _write_batch(d, 0, meta, header, body)
 
 

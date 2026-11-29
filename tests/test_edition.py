@@ -556,12 +556,22 @@ def test_stamp_rerun_releases_cut_rows(tmp_db, monkeypatch):
     ids = [_insert(tmp_db, url=f"https://a.com/{i}") for i in (1, 2, 3)]
     old = _insert(tmp_db, url="https://a.com/old", published_at="2026-11-14T09:00:00")
     ws = "2026-11-14T12:00:00"
-    stamp_edition(tmp_db, ids, ws, "2026-11-15T09:00:00")
-    res = stamp_edition(tmp_db, ids[:2], ws, "2026-11-15T09:30:00")
+    stamp_edition(tmp_db, ids, ws, "2026-11-15T09:00:00", pool_ids=ids)
+    late = _insert(tmp_db, url="https://a.com/late", published_at="2026-11-15T15:00:00")
+    res = stamp_edition(tmp_db, ids[:2], ws, "2026-11-15T09:30:00", pool_ids=ids)
     assert res["stamped"] == 2 and res["released"] == 1
+    assert _pa(tmp_db, late)[0] == "2026-11-15T15:00:00"  # not in the pool: untouched
     assert _pa(tmp_db, ids[2])[0] is None
     assert _pa(tmp_db, ids[0])[0] == _pa(tmp_db, ids[1])[0] == "2026-11-15T09:30:00"
     assert _pa(tmp_db, old)[0] == "2026-11-14T09:00:00"
+
+
+def test_stamp_without_pool_never_releases(tmp_db, monkeypatch):
+    _fake_embed(monkeypatch)
+    a = _insert(tmp_db, url="https://a.com/1", published_at="2026-11-15T09:00:00")
+    b = _insert(tmp_db, url="https://a.com/2")
+    res = stamp_edition(tmp_db, [b], "2026-11-14T12:00:00", "2026-11-15T09:30:00")
+    assert res["released"] == 0 and _pa(tmp_db, a)[0] == "2026-11-15T09:00:00"
 
 
 def test_embed_missing_published_skips_existing(tmp_db, monkeypatch):

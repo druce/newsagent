@@ -44,3 +44,14 @@ def test_sessions_limit_flag(tmp_db, sample_sources_yaml):
     assert "c" in shown
     assert "b" in shown
     assert "a" not in shown  # oldest dropped by --limit 2
+
+
+def test_sessions_lists_edition_sessions(tmp_db, sample_sources_yaml):
+    init_db(tmp_db)
+    runner = CliRunner()
+    for name in ["alpha", "edition-2026-11-15-09-00-00"]:
+        runner.invoke(init_cli, [
+            "--db", tmp_db, "--sources", sample_sources_yaml, "--session", name,
+        ])
+    result = runner.invoke(sessions_cli, ["--db", tmp_db])
+    assert "edition-2026-11-15-09-00-00" in result.output and "alpha" in result.output

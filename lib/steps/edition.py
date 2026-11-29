@@ -28,6 +28,7 @@ from pathlib import Path
 
 import click
 
+from lib.db import init_db
 from lib.curate import selected_rows, window_start
 from lib.edition import (
     EDIT_BATCHES,
@@ -93,6 +94,7 @@ def _edition_meta(sid: str) -> dict:
 # ── pipeline-based modes ─────────────────────────────────────────────────────
 
 def _prepare(db_path: str, now: datetime, since: str | None, kicker_count: int) -> None:
+    init_db(db_path)  # text_path/manual migration may not have run since the upgrade
     since = since or window_start(now)
     try:
         sid, rows = build_edition_session(db_path, now, since)
@@ -160,11 +162,15 @@ def _apply_issue(sid: str, db_path: str, now: datetime, no_images: bool) -> None
     cut_path = run_dir / "mmr-cut.json"
     cut = [r for r in (json.loads(cut_path.read_text()) if cut_path.exists() else [])
            if r.get("pa_id") is not None]
+    state = NewsletterAgentState(session_id=sid, db_path=db_path).load_latest_from_db()
+    pool_ids = [int(h["pa_id"]) for h in (state.headline_data if state else [])
+                if h.get("pa_id") is not None]
     try:
         path, img_stats, stamped = apply_edit(
             run_dir, db_path, _OUT, now=now, images=not no_images,
             batches=ISSUE_BATCHES, results=ISSUE_RESULTS,
-            window_start_iso=meta["window_start_iso"], cut=cut, merge_notes=True)
+            window_start_iso=meta["window_start_iso"], cut=cut, merge_notes=True,
+            pool_ids=pool_ids)
     except ValueError as exc:
         raise click.ClickException(str(exc))
     _echo_render(path, result, img_stats)

@@ -343,21 +343,27 @@ def embed_missing_published(conn: sqlite3.Connection, ids: list[int]) -> int:
 
 
 def stamp_edition(db_path: str, issue_ids: list[int], window_start_iso: str,
-                  now_iso: str) -> dict:
+                  now_iso: str, pool_ids: list[int] | None = None) -> dict:
     """The edition is the publication: stamp `published_at` on the issue's rows, release
     rows an earlier edition run in this window stamped but this one dropped, and make
     sure stamped rows carry an embedding (crossdedupe skips rows without one).
-    One transaction; rows stamped before `window_start_iso` are never touched."""
+    Release only touches POOL rows (`pool_ids`, this edition's own candidates) stamped
+    at/after `window_start_iso`; with no pool nothing is released, so another edition's
+    stamps are never wiped. One transaction."""
     ids = [int(i) for i in issue_ids]
     marks = ",".join("?" for _ in ids)
     with sqlite3.connect(db_path) as conn:
         stamped = conn.execute(
             f"UPDATE published_articles SET published_at=? WHERE id IN ({marks})",
             [now_iso, *ids]).rowcount if ids else 0
-        released = conn.execute(
-            "UPDATE published_articles SET published_at=NULL WHERE published_at >= ? "
-            + (f"AND id NOT IN ({marks})" if ids else ""),
-            [window_start_iso, *ids]).rowcount
+        pool = [int(i) for i in pool_ids or []]
+        released = 0
+        if pool:
+            pmarks = ",".join("?" for _ in pool)
+            released = conn.execute(
+                "UPDATE published_articles SET published_at=NULL WHERE published_at >= ? "
+                f"AND id IN ({pmarks})" + (f" AND id NOT IN ({marks})" if ids else ""),
+                [window_start_iso, *pool, *ids]).rowcount
         embedded = embed_missing_published(conn, ids)
     return {"stamped": stamped, "released": released, "embedded": embedded}
 
@@ -368,14 +374,16 @@ def apply_edit(run_dir: Path, db_path: str, out_dir: Path,
                batches: str = EDIT_BATCHES, results: str = EDIT_RESULTS,
                window_start_iso: str | None = None,
                cut: list[dict] | None = None,
-               merge_notes: bool = True) -> tuple[Path, dict | None, dict | None]:
+               merge_notes: bool = True,
+               pool_ids: list[int] | None = None) -> tuple[Path, dict | None, dict | None]:
     """Validate the final edit, render markdown to out/edition-<stamp>.md.
 
     `batches`/`results` name the dirs to read (legacy final-edit by default; the issue
     loop passes its own). With `images`, fetches a candidate og:image for every item
     into `image_dir` and returns stats {"with", "total"}; image paths in the md are
     relative to out_dir. With `window_start_iso`, stamps/releases `published_at` via
-    `stamp_edition` and returns its counts as the third element. `cut` adds the MMR
+    `stamp_edition` (releasing only `pool_ids`; None → no release) and returns its counts
+    as the third element. `cut` adds the MMR
     cut-list note; `merge_notes=False` skips merge.json's possible-duplicate notes.
     """
     run_dir, out_dir = Path(run_dir), Path(out_dir)
@@ -410,7 +418,8 @@ def apply_edit(run_dir: Path, db_path: str, out_dir: Path,
     stamped = None
     if window_start_iso is not None:
         stamped = stamp_edition(db_path, [int(i) for i in batch["ids"]],
-                                window_start_iso, now.isoformat(timespec="seconds"))
+                                window_start_iso, now.isoformat(timespec="seconds"),
+                                pool_ids=pool_ids)
     return path, stats, stamped
 
 

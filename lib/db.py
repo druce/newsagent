@@ -496,18 +496,6 @@ class PublishedArticle:
             raise
 
     @classmethod
-    def mark_published(cls, conn: sqlite3.Connection, session_id: str, ts: str) -> int:
-        """Stamp this session's selected, not-yet-stamped rows as published.
-        Returns the number of rows stamped."""
-        cur = conn.execute(
-            "UPDATE published_articles SET published_at = ? "
-            "WHERE session_id = ? AND selected = 1 AND published_at IS NULL",
-            (ts, session_id),
-        )
-        conn.commit()
-        return cur.rowcount
-
-    @classmethod
     def session_count(cls, conn: sqlite3.Connection, session_id: str) -> int:
         return conn.execute(
             "SELECT COUNT(*) FROM published_articles WHERE session_id = ?",

@@ -131,6 +131,10 @@ Round 2, consolidate:
 ONE agent (`description: "Edition consolidate"`), `select-consolidate-batches/batch-000.json`
 → `select-consolidate-results/batch-000.json`.
 
+If it prints `Phase B: no clusters to consolidate` (no batch is written), there were no
+HDBSCAN clusters and no repechage proposals, so no stories could be grouped. Stop here and
+report that to the user; do not continue to Round 3.
+
 Round 3, reassign:
 
 ```bash
@@ -232,4 +236,5 @@ are cleared. It is the one-time history correction for "published = ran in an ed
 
 The old merge-based path is still available for one release as `--legacy-prepare`,
 `--legacy-apply-merge`, `--legacy-prepare-sections`, `--legacy-apply-sections` and
-`--legacy-apply-edit`. Don't use it unless the user asks.
+`--legacy-apply-edit`. Don't use it unless the user asks. The `--legacy-*` path does not
+stamp `published_at`.
