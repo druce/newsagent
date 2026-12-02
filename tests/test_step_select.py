@@ -651,3 +651,85 @@ def test_edition_session_never_records(tmp_db, monkeypatch, tmp_path):
     assert "Skipped published_articles (--no-record)." in result.output
     with sqlite3.connect(tmp_db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM published_articles").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------------------
+# Edition cut review: mmr-kept.json + apply_keep_list
+# ---------------------------------------------------------------------------
+
+def _review_state(tmp_db, sid="s_rev"):
+    hl = []
+    for i in range(6):
+        hl.append({
+            "id": i, "title": f"T{i}", "url": f"https://x.com/{i}",
+            "summary": f"S{i}", "short_summary": f"s{i}", "site_name": "X",
+            "rating": float(6 - i), "cluster_id": 0 if i < 3 else 1,
+            "cluster_name": "A" if i < 3 else "B", "pa_id": 100 + i,
+            "embedding": _emb(1.0 + i, float(i % 2)),
+        })
+    hl[5]["pinned"] = True
+    return _seed_state(tmp_db, session_id=sid, headlines=hl)
+
+
+def _assign(state):
+    return {str(i): h["cluster_name"] for i, h in enumerate(state.headline_data)}
+
+
+def test_mmr_writes_kept_order_and_clears_review_files(tmp_db, monkeypatch, tmp_path):
+    from lib.steps.select import _apply_reassignments_and_mmr
+    monkeypatch.chdir(tmp_path)
+    state = _review_state(tmp_db)
+    rd = Path("runs") / state.session_id
+    rd.mkdir(parents=True)
+    (rd / "cut-review.json").write_text("{}")
+    (rd / "final-cut.json").write_text("[]")
+    _apply_reassignments_and_mmr(state, _assign(state), top_k=3, mmr_lambda=0.5)
+    kept = json.loads((rd / "mmr-kept.json").read_text())
+    assert kept == [r["id"] for r in state.newsletter_section_data]
+    assert 5 in kept
+    assert not (rd / "cut-review.json").exists()
+    assert not (rd / "final-cut.json").exists()
+    assert all("by" not in r for r in json.loads((rd / "mmr-cut.json").read_text()))
+
+
+def test_apply_keep_list_restore_and_drop(tmp_db, tmp_path):
+    from lib.steps.select import apply_keep_list
+    state = _review_state(tmp_db)
+    summary = apply_keep_list(state, [0, 3, 5], [0, 1, 5], tmp_path)
+    assert {k: summary[k] for k in ("selected", "mmr", "restored", "dropped")} == \
+        {"selected": 3, "mmr": 3, "restored": 1, "dropped": 1}
+    assert [r["id"] for r in state.newsletter_section_data] == [0, 5, 3]
+    assert summary["sections"] == {"A": 1, "B": 2}
+    cut = {r["idx"]: r for r in json.loads((tmp_path / "final-cut.json").read_text())}
+    assert set(cut) == {1, 2, 4}
+    assert cut[1]["by"] == "editor"
+    assert cut[2]["by"] == "mmr"
+    assert cut[1]["pa_id"] == 101
+
+
+def test_apply_keep_list_rows_match_mmr_rows(tmp_db, monkeypatch, tmp_path):
+    from lib.steps.select import _apply_reassignments_and_mmr, apply_keep_list
+    monkeypatch.chdir(tmp_path)
+    state = _review_state(tmp_db)
+    _apply_reassignments_and_mmr(state, _assign(state), top_k=3, mmr_lambda=0.5)
+    mmr_rows = {r["id"]: r for r in state.newsletter_section_data}
+    mmr_clusters = dict(state.clusters)
+    apply_keep_list(state, list(mmr_rows), list(mmr_rows), tmp_path)
+    assert {r["id"]: r for r in state.newsletter_section_data} == mmr_rows
+    assert state.clusters == mmr_clusters
+
+
+def test_apply_keep_list_forces_pinned(tmp_db, tmp_path):
+    from lib.steps.select import apply_keep_list
+    state = _review_state(tmp_db)
+    apply_keep_list(state, [0], [0, 5], tmp_path)
+    assert 5 in [r["id"] for r in state.newsletter_section_data]
+
+
+def test_apply_keep_list_drops_empty_section(tmp_db, tmp_path):
+    from lib.steps.select import apply_keep_list
+    state = _review_state(tmp_db)
+    state.headline_data[5]["pinned"] = False
+    apply_keep_list(state, [0, 1, 2], [0, 1, 3], tmp_path)
+    assert set(state.clusters) == {"A"}
+    assert {r["cat"] for r in state.newsletter_section_data} == {"A"}

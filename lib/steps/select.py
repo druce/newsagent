@@ -484,46 +484,83 @@ def _apply_reassignments_and_mmr(
     selected = [indices[j] for j in selected_local]
 
     chosen = set(selected)
-    cut = [
-        {
-            "idx": i,
-            "pa_id": state.headline_data[i].get("pa_id"),
-            "title": state.headline_data[i].get("title", ""),
-            "cat": state.headline_data[i].get("cluster_name") or _OTHER_LABEL,
-            "rating": state.headline_data[i].get("rating", 0.0),
-        }
-        for i in indices if i not in chosen
-    ]
+    cut = [_cut_row(state, i) for i in indices if i not in chosen]
     cut_dir = Path("runs") / state.session_id
     cut_dir.mkdir(parents=True, exist_ok=True)
     (cut_dir / "mmr-cut.json").write_text(json.dumps(cut, indent=2))
+    (cut_dir / "mmr-kept.json").write_text(json.dumps(selected))
+    # A fresh MMR result invalidates any earlier editor review (edition cut review).
+    for stale in ("cut-review.json", "final-cut.json"):
+        (cut_dir / stale).unlink(missing_ok=True)
 
-    sections: list[dict] = []
-    per_section: dict[str, int] = defaultdict(int)
-    for idx in selected:
-        h = state.headline_data[idx]
-        label = h.get("cluster_name") or _OTHER_LABEL
-        sections.append({
-            "cat": label,
-            "headline": h.get("title", ""),
-            "link": h.get("final_url") or h.get("url", ""),
-            "site_name": h.get("site_name"),
-            "rating": h.get("rating", 0.0),
-            "summary": h.get("summary", ""),
-            "id": idx,
-            "pa_id": h.get("pa_id"),
-            "short_summary": h.get("short_summary"),
-        })
-        per_section[label] += 1
-    state.newsletter_section_data = sections
+    per_section = _set_sections(state, selected)
+    return len(selected), per_section
 
-    # Rebuild state.clusters from the selected items.
+
+def _label(state: NewsletterAgentState, idx: int) -> str:
+    return state.headline_data[idx].get("cluster_name") or _OTHER_LABEL
+
+
+def _cut_row(state: NewsletterAgentState, idx: int, by: str | None = None) -> dict:
+    """One `mmr-cut.json` / `final-cut.json` row; `by` ("mmr"/"editor") only when given."""
+    h = state.headline_data[idx]
+    row = {"idx": idx, "pa_id": h.get("pa_id"), "title": h.get("title", ""),
+           "cat": _label(state, idx), "rating": h.get("rating", 0.0)}
+    if by is not None:
+        row["by"] = by
+    return row
+
+
+def _section_row(state: NewsletterAgentState, idx: int) -> dict:
+    """One `newsletter_section_data` item for headline `idx`."""
+    h = state.headline_data[idx]
+    return {
+        "cat": _label(state, idx),
+        "headline": h.get("title", ""),
+        "link": h.get("final_url") or h.get("url", ""),
+        "site_name": h.get("site_name"),
+        "rating": h.get("rating", 0.0),
+        "summary": h.get("summary", ""),
+        "id": idx,
+        "pa_id": h.get("pa_id"),
+        "short_summary": h.get("short_summary"),
+    }
+
+
+def _set_sections(state: NewsletterAgentState, selected: list[int]) -> dict[str, int]:
+    """Rebuild newsletter_section_data and clusters from `selected` (in order)."""
+    state.newsletter_section_data = [_section_row(state, i) for i in selected]
     by_label: Dict[str, List[str]] = defaultdict(list)
     for idx in selected:
-        label = state.headline_data[idx].get("cluster_name") or _OTHER_LABEL
-        by_label[label].append(str(idx))
+        by_label[_label(state, idx)].append(str(idx))
     state.clusters = dict(by_label)
-    return len(selected), dict(per_section)
+    return {label: len(ids) for label, ids in by_label.items()}
+
+
+def apply_keep_list(state: NewsletterAgentState, keep: list[int], mmr_kept: list[int],
+                    run_dir: Path) -> dict:
+    """Edition cut review: make `keep` (plus every pinned story) the selected list.
+
+    Order: MMR-kept stories in MMR order, then restored ones by rating. Writes
+    run_dir/final-cut.json (every story not kept, `by` = "mmr" or "editor").
+    Does not save state.
+    """
+    keep_set = set(keep) | {i for i, h in enumerate(state.headline_data) if h.get("pinned")}
+    mmr_set = set(mmr_kept)
+    rating = lambda i: -float(state.headline_data[i].get("rating", 0.0))  # noqa: E731
+    selected = [i for i in mmr_kept if i in keep_set]
+    selected += sorted((i for i in keep_set if i not in mmr_set), key=rating)
+    cut = sorted((i for i in range(len(state.headline_data)) if i not in keep_set), key=rating)
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "final-cut.json").write_text(json.dumps(
+        [_cut_row(state, i, by="mmr" if i not in mmr_set else "editor") for i in cut],
+        indent=2))
+    sections = _set_sections(state, selected)
+    return {"selected": len(selected), "mmr": len(mmr_kept),
+            "restored": sum(1 for i in selected if i not in mmr_set),
+            "dropped": sum(1 for i in mmr_kept if i not in keep_set),
+            "sections": sections}
 
 
 # ──────────────────────────────────────────────────────────────────────
