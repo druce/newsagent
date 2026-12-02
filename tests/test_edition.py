@@ -619,3 +619,15 @@ def test_apply_edit_reads_issue_loop_dirs(tmp_path, tmp_db, monkeypatch):
     assert stats is None and st == {"stamped": 2, "released": 0, "embedded": 2}
     assert "- Cut: Gone (Chips)" in md and "Possible duplicate" not in md
     assert _pa(tmp_db, a)[0] == "2026-11-15T09:00:00"
+
+
+def test_render_cut_note_with_editor_rows():
+    cut = [{"title": "T1", "cat": "A", "by": "mmr"}, {"title": "T2", "cat": "B", "by": "editor"}]
+    md = render_edition_md(ISSUE, URLS, "T", cut=cut)
+    assert "- Cut: 2 stories (MMR 1, editor 1)" in md
+    assert "- Cut: T1 (A)\n" in md + "\n"
+    assert "- Cut: T2 (B) (cut by editor)" in md
+    assert "Cut by MMR" not in md
+    old = render_edition_md(ISSUE, URLS, "T", cut=[{"title": "T1", "cat": "A"},
+                                                   {"title": "T2", "cat": "B"}])
+    assert "- Cut by MMR: 2 stories" in old and "cut by editor" not in old

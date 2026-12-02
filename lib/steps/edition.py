@@ -23,11 +23,14 @@ The old merge-based path stays for one release behind --legacy-prepare,
 from __future__ import annotations
 
 import json
+import os
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 
 import click
 
+from lib.cut_review import drafting_started, start_server
 from lib.db import init_db
 from lib.curate import selected_rows, window_start
 from lib.edition import (
@@ -112,19 +115,52 @@ def _prepare(db_path: str, now: datetime, since: str | None, kicker_count: int) 
                f"{texts} with article text)")
 
 
-def _prepare_drafts(sid: str, db_path: str) -> None:
+def _require_select(sid: str, db_path: str) -> NewsletterAgentState:
     state = NewsletterAgentState(session_id=sid, db_path=db_path).load_latest_from_db()
     select = state.get_step("select") if state else None
     if state is None or select is None or select.status != StepStatus.COMPLETE:
         raise click.ClickException(
             f"select is not complete for {sid}: run "
             f"select --session {sid} --k 75 --no-record first")
+    return state
+
+
+def _prepare_drafts(sid: str, db_path: str) -> None:
+    state = _require_select(sid, db_path)
     meta = _edition_meta(sid)
     paths = build_draft_batches(state, _RUNS / sid, int(meta["kicker_count"]),
                                 load_style_docs())
     click.echo(f"Draft batches for {sid}: {len(paths)} sections, "
                f"{len(state.newsletter_section_data)} stories")
     _echo_sections(paths)
+
+
+def _review_cuts(sid: str, db_path: str, port: int | None, open_browser: bool) -> None:
+    """Serve the cut review page; block until the editor presses Done (or Ctrl-C)."""
+    _require_select(sid, db_path)
+    run_dir = _RUNS / sid
+    if drafting_started(run_dir):
+        raise click.ClickException(
+            f"drafting already started for {sid}: re-run from select to change the "
+            "story list")
+    port = port if port is not None else int(os.environ.get("CUT_REVIEW_PORT",
+                                                            str(_CUT_REVIEW_PORT)))
+    server = start_server(sid, db_path, run_dir, port)
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    click.echo(f"Cut review: {url}  (press Done in the page)")
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        server.thread.join()
+    except KeyboardInterrupt:
+        pass
+    summary = server.applied_summary
+    if summary is None:
+        click.echo("Cut review aborted; select's MMR list unchanged.")
+        raise SystemExit(1)
+    click.echo(summary["message"])
+    for label, n in summary["sections"].items():
+        click.echo(f"  {label}: {n}")
 
 
 def _apply_drafts(sid: str, db_path: str, now: datetime) -> None:
@@ -159,7 +195,9 @@ def _apply_issue(sid: str, db_path: str, now: datetime, no_images: bool) -> None
     errors, warnings = validate_issue_loop(result, batch)
     if errors:
         raise click.ClickException("issue result failed validation: " + "; ".join(errors))
-    cut_path = run_dir / "mmr-cut.json"
+    cut_path = run_dir / "final-cut.json"  # the editor's cut review, when one was applied
+    if not cut_path.exists():
+        cut_path = run_dir / "mmr-cut.json"
     cut = [r for r in (json.loads(cut_path.read_text()) if cut_path.exists() else [])
            if r.get("pa_id") is not None]
     state = NewsletterAgentState(session_id=sid, db_path=db_path).load_latest_from_db()
@@ -177,7 +215,11 @@ def _apply_issue(sid: str, db_path: str, now: datetime, no_images: bool) -> None
     stamped = stamped or {"stamped": 0, "released": 0, "embedded": 0}
     click.echo(f"Published: stamped {stamped['stamped']}, released {stamped['released']}, "
                f"embedded {stamped['embedded']}.")
-    click.echo(f"Cut by MMR: {len(cut)}")
+    if any("by" in r for r in cut):
+        n_ed = sum(1 for r in cut if r.get("by") == "editor")
+        click.echo(f"Cut: {len(cut)} (MMR {len(cut) - n_ed}, editor {n_ed})")
+    else:
+        click.echo(f"Cut by MMR: {len(cut)}")
     _, dupe_notes = merge_duplicates(run_dir, result)
     for note in (result.get("notes") or []) + dupe_notes:
         click.echo(f"  note: {note}")
@@ -281,13 +323,21 @@ def _legacy_apply_edit(run: str, db_path: str, now: datetime, no_images: bool) -
         click.echo(f"  warning: {w}")
 
 
-_MODES = ("--prepare, --prepare-drafts, --apply-drafts, --apply-edit, --rebuild-published "
+_CUT_REVIEW_PORT = 8768
+
+_MODES = ("--prepare, --review-cuts, --prepare-drafts, --apply-drafts, --apply-edit, --rebuild-published "
           "(or a --legacy-* mode)")
 
 
 @click.command()
 @click.option("--prepare", is_flag=True,
               help="Build the edition session from the curated picks; prints Session: SID.")
+@click.option("--review-cuts", "review_cuts_sid", default=None, metavar="SID",
+              help="After select: page to check/uncheck every story; blocks until Done.")
+@click.option("--port", default=None, type=int,
+              help="With --review-cuts: port (default $CUT_REVIEW_PORT or 8768).")
+@click.option("--no-open", is_flag=True,
+              help="With --review-cuts: don't open the browser.")
 @click.option("--prepare-drafts", "prepare_drafts_sid", default=None, metavar="SID",
               help="After select: write one draft-loop batch per section.")
 @click.option("--apply-drafts", "apply_drafts_sid", default=None, metavar="SID",
@@ -317,14 +367,15 @@ _MODES = ("--prepare, --prepare-drafts, --apply-drafts, --apply-edit, --rebuild-
 @click.option("--no-images", is_flag=True,
               help="With --apply-edit: skip fetching a candidate image per item.")
 @click.option("--db", "db_path", default="newsletter_agent.db", show_default=True)
-def cli(prepare: bool, prepare_drafts_sid: str | None, apply_drafts_sid: str | None,
+def cli(prepare: bool, review_cuts_sid: str | None, port: int | None, no_open: bool,
+        prepare_drafts_sid: str | None, apply_drafts_sid: str | None,
         apply_edit_sid: str | None, rebuild_published: bool, days: int, yes: bool,
         legacy_prepare: bool, legacy_apply_merge_run: str | None,
         legacy_prepare_sections: bool, legacy_apply_sections_run: str | None,
         legacy_apply_edit_run: str | None, kicker_count: int, since: str | None,
         no_images: bool, db_path: str) -> None:
     """Draft the issue from published_articles picks (see skills/edition/SKILL.md)."""
-    modes = [prepare, bool(prepare_drafts_sid), bool(apply_drafts_sid),
+    modes = [prepare, bool(review_cuts_sid), bool(prepare_drafts_sid), bool(apply_drafts_sid),
              bool(apply_edit_sid), rebuild_published, legacy_prepare,
              bool(legacy_apply_merge_run), legacy_prepare_sections,
              bool(legacy_apply_sections_run), bool(legacy_apply_edit_run)]
@@ -336,6 +387,8 @@ def cli(prepare: bool, prepare_drafts_sid: str | None, apply_drafts_sid: str | N
 
     if prepare:
         _prepare(db_path, now, since, kicker_count)
+    elif review_cuts_sid:
+        _review_cuts(review_cuts_sid, db_path, port, not no_open)
     elif prepare_drafts_sid:
         _prepare_drafts(prepare_drafts_sid, db_path)
     elif apply_drafts_sid:

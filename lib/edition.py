@@ -464,7 +464,13 @@ def render_edition_md(issue: dict, urls: dict[int, str], title: str,
     out = [f"# {title}", issue["subtitle"].strip(),
            _note("Alt subtitles", " | ".join(issue["subtitle_alts"])),
            _note("Stories", str(sum(len(c["items"]) for c in issue["clusters"])))]
-    if cut:
+    if cut and any("by" in row for row in cut):  # final-cut.json (edition cut review)
+        n_ed = sum(1 for row in cut if row.get("by") == "editor")
+        out.append(_note("Cut", f"{len(cut)} stories (MMR {len(cut) - n_ed}, editor {n_ed})"))
+        for row in cut:
+            tail = " (cut by editor)" if row.get("by") == "editor" else ""
+            out.append(_note("Cut", f'{row["title"]} ({row["cat"]}){tail}'))
+    elif cut:
         out.append(_note("Cut by MMR", f"{len(cut)} stories"))
         for row in cut:
             out.append(_note("Cut", f'{row["title"]} ({row["cat"]})'))

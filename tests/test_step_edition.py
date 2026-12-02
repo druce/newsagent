@@ -236,3 +236,94 @@ def test_modes_mutually_exclusive():
     assert r.invoke(step.cli, ["--prepare", "--rebuild-published"]).exit_code == 2
     assert r.invoke(step.cli, ["--prepare", "--legacy-prepare"]).exit_code == 2
     assert r.invoke(step.cli, ["--apply-drafts", "S", "--apply-edit", "S"]).exit_code == 2
+
+
+# ── --review-cuts ────────────────────────────────────────────────────────
+
+def test_review_cuts_requires_select_complete(tmp_db, env):
+    _insert(tmp_db, url="https://a.com/1")
+    _, sid = _prepare(tmp_db)
+    res = CliRunner().invoke(step.cli, ["--review-cuts", sid, "--db", tmp_db, "--no-open"])
+    assert res.exit_code != 0 and "select is not complete" in res.output
+
+
+def test_review_cuts_refuses_after_drafting(tmp_db, env):
+    a = _insert(tmp_db, url="https://a.com/1")
+    _, sid = _prepare(tmp_db)
+    _complete_select(tmp_db, sid, a)
+    bd = env / "runs" / sid / "edition-draft-batches"
+    bd.mkdir(parents=True)
+    (bd / "batch-000.json").write_text("{}")
+    res = CliRunner().invoke(step.cli, ["--review-cuts", sid, "--db", tmp_db, "--no-open"])
+    assert res.exit_code != 0 and "drafting already started" in res.output
+
+
+def test_review_cuts_runs_until_done(tmp_db, env, monkeypatch):
+    a = _insert(tmp_db, url="https://a.com/1")
+    _, sid = _prepare(tmp_db)
+    _complete_select(tmp_db, sid, a)
+    seen = {}
+
+    class _Fake:
+        server_address = ("127.0.0.1", 9999)
+        applied_summary = {"message": "Cut review applied: 3 selected (MMR 2, +1 restored, "
+                                      "−0 dropped).", "sections": {"Chips": 3}}
+
+        class thread:  # noqa: N801
+            @staticmethod
+            def join(timeout=None):
+                return None
+
+    def fake_start(sid_, db_, run_dir, port):
+        seen.update(sid=sid_, port=port, run_dir=run_dir)
+        return _Fake()
+
+    monkeypatch.setattr(step, "start_server", fake_start)
+    monkeypatch.setenv("CUT_REVIEW_PORT", "8999")
+    res = CliRunner().invoke(step.cli, ["--review-cuts", sid, "--db", tmp_db, "--no-open"])
+    assert res.exit_code == 0, res.output
+    assert seen["sid"] == sid and seen["port"] == 8999
+    assert seen["run_dir"] == env / "runs" / sid
+    assert "http://127.0.0.1:9999/" in res.output
+    assert "Cut review applied: 3 selected" in res.output and "Chips: 3" in res.output
+
+
+def test_review_cuts_exits_1_without_done(tmp_db, env, monkeypatch):
+    a = _insert(tmp_db, url="https://a.com/1")
+    _, sid = _prepare(tmp_db)
+    _complete_select(tmp_db, sid, a)
+
+    class _Fake:
+        server_address = ("127.0.0.1", 9999)
+        applied_summary = None
+
+        class thread:  # noqa: N801
+            @staticmethod
+            def join(timeout=None):
+                return None
+
+    monkeypatch.setattr(step, "start_server", lambda *a_, **k: _Fake())
+    res = CliRunner().invoke(step.cli, ["--review-cuts", sid, "--db", tmp_db, "--no-open"])
+    assert res.exit_code == 1 and "MMR list unchanged" in res.output
+
+
+def test_apply_edit_prefers_final_cut(tmp_db, env):
+    a, sid, _ = _through_drafts(tmp_db, env)
+    run_dir = env / "runs" / sid
+    (run_dir / "mmr-cut.json").write_text(json.dumps([
+        {"idx": 1, "pa_id": 99, "title": "Old cut", "cat": "Chips", "rating": 1.0}]))
+    (run_dir / "final-cut.json").write_text(json.dumps([
+        {"idx": 1, "pa_id": 98, "title": "MMR cut", "cat": "Chips", "rating": 1.0, "by": "mmr"},
+        {"idx": 2, "pa_id": 97, "title": "Editor cut", "cat": "AI", "rating": 2.0,
+         "by": "editor"}]))
+    rd = run_dir / "edition-issue-results"
+    rd.mkdir()
+    (rd / "batch-000.json").write_text(json.dumps(
+        {"subtitle": "Sub", "subtitle_alts": list("abcde"), "notes": [],
+         "clusters": [{"cat": "Chips", "title": "Chip shot", "title_alts": ["x", "y", "z"],
+                       "items": [_item(a)]}], **_LOOP}))
+    res = CliRunner().invoke(step.cli, ["--apply-edit", sid, "--db", tmp_db, "--no-images"])
+    assert res.exit_code == 0, res.output
+    assert "Cut: 2 (MMR 1, editor 1)" in res.output
+    md = (env / "out" / "latest-edition.md").read_text()
+    assert "Old cut" not in md and "- Cut: Editor cut (AI) (cut by editor)" in md
