@@ -111,9 +111,10 @@ tools/claude-gui.sh                    # claude session connected to the GUI's c
 
 # Issue draft from the curated picks (house style, docs/style/): /newsagent:edition
 # --prepare (synthetic edition-<stamp> session) → cluster → select --k 75 --no-record
-# → --prepare-drafts SID (agents) → --apply-drafts SID (issue agent) → --apply-edit SID
+# → --review-cuts SID (editor review page) → --prepare-drafts SID (agents) → --apply-drafts SID (issue agent) → --apply-edit SID
 # (renders + stamps published_at) → newsagent:finalize edition. Old path: --legacy-*.
 .venv/bin/python -m lib.steps.edition --prepare [--kickers N]
+.venv/bin/python -m lib.steps.edition --review-cuts SID   # http://127.0.0.1:8768/ — check/uncheck every story, Done continues
 .venv/bin/python -m lib.steps.edition --rebuild-published [--yes]   # published_at from out/edition-*.md
 
 # Install (Playwright browser is a separate step)

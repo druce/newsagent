@@ -1,6 +1,6 @@
 ---
 name: edition
-description: Draft today's newsletter issue in house style from the stories curated in the curate page (published_articles rows with selected=1, sessions since noon yesterday). Builds a synthetic edition session from the picks and runs the same steps as out/latest.html on it — cluster (UMAP + HDBSCAN + cluster naming), select (repechage, consolidate, reassign, global MMR top-75; hand-added stories are never cut) — then one Opus agent per section runs a write → critique → improve loop (kicker + one-sentence headline + source label + N alternative kickers, default 3, plus a section title and alts), and one Opus agent runs the whole-issue edit loop (issue order, copy edit against docs/style/, kicker de-duplication, subtitle). A candidate og:image is fetched for every item, the issue's stories are stamped as published, and out/edition-<stamp>.md is imported into a beehiiv draft via newsagent:finalize edition, where the editor edits it. Use after curating, when the user wants "the edition", "today's draft", or a house-style draft from their picks.
+description: Draft today's newsletter issue in house style from the stories curated in the curate page (published_articles rows with selected=1, sessions since noon yesterday). Builds a synthetic edition session from the picks and runs the same steps as out/latest.html on it — cluster (UMAP + HDBSCAN + cluster naming), select (repechage, consolidate, reassign, global MMR top-75; hand-added stories are never cut), then a local review page where the editor checks/unchecks every story before drafting — then one Opus agent per section runs a write → critique → improve loop (kicker + one-sentence headline + source label + N alternative kickers, default 3, plus a section title and alts), and one Opus agent runs the whole-issue edit loop (issue order, copy edit against docs/style/, kicker de-duplication, subtitle). A candidate og:image is fetched for every item, the issue's stories are stamped as published, and out/edition-<stamp>.md is imported into a beehiiv draft via newsagent:finalize edition, where the editor edits it. Use after curating, when the user wants "the edition", "today's draft", or a house-style draft from their picks.
 ---
 
 # newsagent:edition
@@ -153,6 +153,30 @@ Apply (global MMR top-75, pinned stories first; writes `runs/SID/mmr-cut.json`):
 
 It must print `Skipped published_articles (--no-record).` If a round's prepare or the
 apply reports a failing batch, re-dispatch only that batch and re-run the same command.
+
+## Step 3b: the editor reviews the cuts
+
+```bash
+.venv/bin/python -m lib.steps.edition --review-cuts SID
+```
+
+Run it with `run_in_background: true`. It prints `Cut review: http://127.0.0.1:8768/`,
+opens that page, and blocks until the editor presses Done. The page lists every story in
+the pool by section, MMR's picks pre-checked, cut stories badged "cut by MMR", hand-added
+stories locked on, with a live count.
+
+1. Tell the user the URL and to check/uncheck stories and press Done. End the turn. Don't
+   ScheduleWakeup; the task-completion notification resumes the run.
+2. On the notification, Read the task output. It must contain `Cut review applied:`.
+   Relay that line (and the per-section counts), then go to Step 4.
+3. If the user says in chat to skip the review, stop the background task (TaskStop),
+   say MMR's list stands, and go to Step 4.
+4. If it exits with `drafting already started`, tell the user and stop: the story list
+   can only change by re-running from Step 3.
+5. If it exits with `Cut review aborted`, nothing changed; ask the user whether to
+   re-open the review or go on with MMR's list.
+
+Re-opening the review before drafting starts from the previous choices.
 
 ## Step 4: draft every section
 

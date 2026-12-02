@@ -7,6 +7,8 @@ whole-issue agent (see skills/edition/SKILL.md):
 
     .venv/bin/python -m lib.steps.edition --prepare [--kickers 3] [--since SID]
     #   → Session: <SID>; then cluster + select (--k 75 --no-record) on SID
+    .venv/bin/python -m lib.steps.edition --review-cuts SID [--port 8768] [--no-open]
+    #   → review page: editor checks/unchecks every story; Done applies + exits
     .venv/bin/python -m lib.steps.edition --prepare-drafts SID
     #   → dispatch one Opus agent per runs/<SID>/edition-draft-batches/batch-NNN
     .venv/bin/python -m lib.steps.edition --apply-drafts SID
