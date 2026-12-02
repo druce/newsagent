@@ -147,7 +147,12 @@ def _review_cuts(sid: str, db_path: str, port: int | None, open_browser: bool) -
             "story list")
     port = port if port is not None else int(os.environ.get("CUT_REVIEW_PORT",
                                                             str(_CUT_REVIEW_PORT)))
-    server = start_server(sid, db_path, run_dir, port)
+    try:
+        server = start_server(sid, db_path, run_dir, port)
+    except OSError as exc:
+        raise click.ClickException(
+            f"port {port} is in use ({exc.strerror}): an earlier --review-cuts may be "
+            "still running — stop it, or pass --port")
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     click.echo(f"Cut review: {url}  (press Done in the page)")
     if open_browser:

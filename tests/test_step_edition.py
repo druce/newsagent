@@ -327,3 +327,19 @@ def test_apply_edit_prefers_final_cut(tmp_db, env):
     assert "Cut: 2 (MMR 1, editor 1)" in res.output
     md = (env / "out" / "latest-edition.md").read_text()
     assert "Old cut" not in md and "- Cut: Editor cut (AI) (cut by editor)" in md
+
+
+def test_review_cuts_port_in_use(tmp_db, env):
+    import socket
+    a = _insert(tmp_db, url="https://a.com/1")
+    _, sid = _prepare(tmp_db)
+    _complete_select(tmp_db, sid, a)
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = busy.getsockname()[1]
+        res = CliRunner().invoke(step.cli, ["--review-cuts", sid, "--db", tmp_db,
+                                            "--no-open", "--port", str(port)])
+    assert res.exit_code != 0
+    assert f"port {port} is in use" in res.output and "still running" in res.output
+    assert res.exception is None or isinstance(res.exception, SystemExit)

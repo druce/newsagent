@@ -173,8 +173,11 @@ stories locked on, with a live count.
    say MMR's list stands, and go to Step 4.
 4. If it exits with `drafting already started`, tell the user and stop: the story list
    can only change by re-running from Step 3.
-5. If it exits with `Cut review aborted`, nothing changed; ask the user whether to
-   re-open the review or go on with MMR's list.
+5. The page process runs until Done; closing the tab doesn't end it. If the user wants
+   the page again, it is still at the same URL. If the user wants to give up on the
+   review, stop the task (TaskStop) — nothing changed — and go on with MMR's list.
+6. If it exits with `port 8768 is in use`, an earlier review is still running: stop that
+   background task (TaskStop) and re-run the command.
 
 Re-opening the review before drafting starts from the previous choices.
 
