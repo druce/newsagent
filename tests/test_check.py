@@ -488,3 +488,48 @@ def test_name_variant_ignores_one_summary_comparing_versions():
     assert _name_variants(one) == []
     two = [*one, {"n": 2, "summary": "Musk demos Grok 4.7 on stage"}]
     assert [(f["item"], f["old"]) for f in _name_variants(two)] == [(1, "Grok 4.8")]
+
+
+def test_site_sql_substack_inserts_own_row_and_leaves_shared_row_alone(tmp_path):
+    db = _sites_db(tmp_path, [("substack.com", "Substack")])
+    assert check.site_sql("aaronfeller.substack.com", "Latent Spaces", db) == (
+        "INSERT INTO sites (domain, name) VALUES ('aaronfeller.substack.com', 'Latent Spaces');")
+    # the shared row's name must not count as this Substack's name either
+    assert check.site_sql("new.substack.com", "Substack", db) == (
+        "INSERT INTO sites (domain, name) VALUES ('new.substack.com', 'Substack');")
+
+
+def test_site_sql_substack_with_own_row_updates_only_that_row(tmp_path):
+    db = _sites_db(tmp_path, [("substack.com", "Substack"), ("thezvi.substack.com", "Zvi")])
+    assert check.site_sql("thezvi.substack.com", "Don't Worry About the Vase", db) == (
+        "UPDATE sites SET name = 'Don''t Worry About the Vase' WHERE domain IN ('thezvi.substack.com');")
+    assert check.site_sql("thezvi.substack.com", "Zvi", db) is None
+    assert check.site_sql("substack.com", "Substack", db) is None
+
+
+def test_check_sentences_complete():
+    text = ('1: ok\n\n2: "a" → "b" (why)\n2: "c" → "d" (a second fix)\n'
+            '3: ok (borderline: "it" is clear enough)\n')
+    assert check.check_sentences(text, [1, 2, 3]) == []
+
+
+def test_check_sentences_reports_every_problem():
+    text = '1: ok\n1: "a" → "b" (why)\n2: looks fine\n9: ok\n'
+    errs = "\n".join(check.check_sentences(text, [1, 2, 3]))
+    assert "missing: 2, 3" in errs
+    assert "2: looks fine" in errs   # neither ok nor a fix
+    assert "#9" in errs              # no such item
+    assert "#1" in errs              # both ok and a fix
+
+
+def test_cli_sentences(tmp_path):
+    from lib.steps.check import cli
+    d = tmp_path / "dump.json"
+    d.write_text(json.dumps(ok_issue(n_sections=1, per=2)))
+    s = tmp_path / "sentences.txt"
+    s.write_text("1: ok\n")
+    r = CliRunner().invoke(cli, ["--dump", str(d), "--sentences", str(s)])
+    assert r.exit_code == 1 and "missing: 2" in r.output
+    s.write_text('1: ok\n2: "Joke 2" → "Gag 2" (x)\n')
+    r = CliRunner().invoke(cli, ["--dump", str(d), "--sentences", str(s)])
+    assert r.exit_code == 0 and "2/2 items covered, 1 with a fix" in r.output

@@ -368,12 +368,15 @@ def _sq(s: str) -> str:
 
 def site_sql(host: Optional[str], name: str, db_path: Optional[str] = DEFAULT_DB) -> Optional[str]:
     """SQL that makes `sites` name this host `name` (the source label future editions get), or None
-    when it already does. Updates every matching row (www. and bare); inserts the bare domain if none."""
+    when it already does. Updates every matching row (www. and bare); inserts the bare domain if none.
+    A Substack is its own publication: only its own row counts, never the shared substack.com one."""
     import sqlite3
     from lib.sources import _candidate_domains
     if not host:
         return None
     cands = _candidate_domains(host.lower())
+    if host.lower().endswith(".substack.com"):
+        cands = [c for c in cands if c != "substack.com"]
     rows: list[tuple[str, Optional[str]]] = []
     if db_path and Path(db_path).exists():
         try:
@@ -695,6 +698,31 @@ def parse_fix_lines(text: str) -> list[tuple]:
             ref = m.group(1)
             out.append((int(ref) if ref.isdigit() else ref, m.group(2), m.group(3)))
     return out
+
+
+_OK_RE = re.compile(r"^\s*#?(\d+):\s*ok\s*(?:\(.*\))?\s*$", re.I)
+
+
+def check_sentences(text: str, item_ns: list[int]) -> list[str]:
+    """Problems with a sentence-pass file, [] when it is complete: every item needs `N: ok`
+    (optionally with a note in parentheses) or one or more `N: "old" → "new" (why)` lines."""
+    errs, oks, fixed = [], set(), set()
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        m, fx = _OK_RE.match(line), parse_fix_lines(line)
+        if m:
+            oks.add(int(m.group(1)))
+        elif fx:
+            fixed.add(fx[0][0])
+        else:
+            errs.append(f"not `N: ok` or a fix line: {line.strip()[:80]}")
+    errs += [f"#{n}: no such item" for n in sorted((oks | fixed) - set(item_ns), key=str)]
+    errs += [f"#{n}: marked ok and given a fix" for n in sorted(oks & fixed)]
+    missing = [n for n in item_ns if n not in oks | fixed]
+    if missing:
+        errs.append("missing: " + ", ".join(map(str, missing)))
+    return errs
 
 
 def _flat(b: dict) -> tuple[str, list]:

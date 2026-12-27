@@ -68,7 +68,7 @@ items in body order. They're a pointer for the user and for /fix, which finds te
 
 ### 3. Review
 
-Go through the issue as five passes. The linter's findings are a head start, not the review:
+Go through the issue as six passes. The linter's findings are a head start, not the review:
 it catches patterns, and you catch everything that needs reading.
 
 1. **Errors.** Typos, grammar (subject-verb agreement, comma splices, dropped articles, stray
@@ -84,11 +84,27 @@ it catches patterns, and you catch everything that needs reading.
    first-person source copy, questions, clickbait, missing actor-first lead, wrong tense, a
    kicker that is a label not a joke, generic AI splices, a kicker echoed in its summary, kicker
    and headline repeats within the issue.
-3. **Consistency.** House-style §2–3: source labels (the table, and the label matches the link's
+3. **Sentences.** Ask house-style §2's four "Sentence clarity" questions of every summary, one
+   item at a time, in order. Do this as its own pass, not while looking for something else. Write
+   `runs/check-<stamp>/sentences.txt` with a line for every item: `N: ok`, or a fix line in the
+   step 4 format (`7: "old" → "new" (as written, Google is the one "aiming")`; an item may have
+   more than one). Propose a fix only when a reader could misread the sentence, and say in the
+   explanation what the wrong reading is. When it's a matter of taste, write
+   `N: ok (borderline: why)` and list it under Borderline. Check each rewrite against the
+   30-word cap. Then run:
+
+   ```bash
+   .venv/bin/python -m lib.steps.check --dump runs/check-<stamp>/dump.json --sentences runs/check-<stamp>/sentences.txt
+   ```
+
+   It exits 1 and names any item without a line. Go back and read those items; don't fill in
+   `ok` to satisfy it. Carry the fix lines into `fixes.txt` in step 4 (one that depends on a
+   fact you can't confirm goes under Flags as an `if wrong:` line instead).
+4. **Consistency.** House-style §2–3: source labels (the table, and the label matches the link's
    host), kicker delimiters, money, numbers, dates, US/UK, serial commas, quotes, dashes,
    spelling, terminal periods, tracking params. Confirm or drop each linter hit with severity
    `check`; those are heuristics (a "3" may be a version number).
-4. **Fact check.** Read each summary (and any kicker that makes a factual claim) against its
+5. **Fact check.** Read each summary (and any kicker that makes a factual claim) against its
    entry in `sources.md`: does it say what the article says? Look for a wrong number, date,
    name, title or ranking; the wrong body (a council committee's vote reported as the full
    council's; "a bill" vs. "bills"); a reversed relationship (agents "powering" a model the model
@@ -98,7 +114,7 @@ it catches patterns, and you catch everything that needs reading.
    or product that needs a role to make sense (`CEO Andy Jassy`, `rival decision model Jev`); and
    source naming (`The Times of Israel`, a company's own styling such as `doubleAI`). When the
    article text is cut short or missing, flag a doubt rather than fix it.
-5. **§6 checklist**, in full: subtitle read aloud (typos, prompt text), section headlines, names,
+6. **§6 checklist**, in full: subtitle read aloud (typos, prompt text), section headlines, names,
    source label vs. URL, broken formatting, grammar, censored or stripped words, tracking params.
 
 Also flag, from the lint: more than 50 items (say the count), sections with no headline, sections
@@ -119,7 +135,8 @@ the link's domain), so a wrong one comes back in every edition until that row is
 label you fix, show the SQL under the fix's flag or in the Fixes section's notes. The linter puts it
 in a `label_table` finding's `sql` field. For any other label you judge wrong, get it with
 `.venv/bin/python -m lib.steps.check --site-sql <host> "<Right Name>"`. Don't run the SQL: the
-editor does. No SQL needed means the table is already right and only this draft's label is off.
+editor does. For a Substack it inserts
+the publication's own row and leaves the shared `substack.com` row alone. No SQL needed means the table is already right and only this draft's label is off.
 
 Italic asides are the editor's voice: fix typos and broken formatting only. Never reword them.
 

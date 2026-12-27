@@ -30,6 +30,13 @@ Kickers and subtitles are calibrated in gold-headlines.md; voice is in style-gui
 - No terminal period. **[normalize]**: the machine summaries omit it; hand-typed items often add one.
 - **Not allowed in the summary:** the source's Title Case headline, first-person source copy ("We gave Claude…", "When we started asking questions…"), vendor marketing voice ("you can explore and use directly"), questions, clickbait.
 
+**Sentence clarity:** four questions to ask of every summary. Rewrite when a reader could take the sentence the wrong way; leave it when only taste is at stake.
+
+- **Who is doing each "-ing" phrase?** It attaches to the nearest actor, so put it beside the right one. Not "union members seek government help winning recognition after Google refused, aiming to keep its technology from the US and Israeli militaries" (Google is aiming) but "union members, aiming to keep its technology from the US and Israeli militaries, seek government help winning recognition after Google refused".
+- **What does each trailing phrase describe?** Put it next to that noun. Not "photos that likely show China's 3-megaton hydrogen bomb test, publicly unnoticed for 58 years" (the test went unnoticed) but "photos, publicly unnoticed for 58 years, that likely show China's 3-megaton hydrogen bomb test".
+- **What does each pronoun (it, its, they, their) refer to?** If two nouns fit, or none does, name the thing. Not "Flock employees have resigned over police abuse of its AI license plate readers" but "of the company's AI license plate readers". Not "a bill barring AI from denying claims; 84% of insurers say they use it" (use it to deny claims?) but "say they use AI".
+- **Is a disputed or unverified claim stated as fact?** Attribute it or cut it. Not "it silently cut protein sequences from a student's data" but "a student says it silently cut…".
+
 **Kicker:** see gold-headlines.md. Rules that affect formatting:
 
 - Sentence case, except where a referenced title's own capitalization is the joke.
