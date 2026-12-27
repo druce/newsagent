@@ -157,7 +157,7 @@ def test_issue_critic_and_improver_rules():
     for n in ("critique_edition_issue", "improve_edition_issue"):
         cfg = get_prompt(n)
         text = (cfg.system_prompt + cfg.user_prompt).lower()
-        assert "never merge" in text and "never drop" in text
+        assert "never merge" in text and "benched" in text
         assert "title case" not in text and "sentence case" in text
         assert "recent" in text and "subtitle" in text
 
@@ -167,3 +167,27 @@ def test_edition_issue_result_schema():
     r = EditionIssueResult.model_validate({**json.loads(_issue_json()), "iterations": 0,
         "scores": [8.5], "feedbacks": ["ok"], "accepted": True})
     assert isinstance(r, EditionIssue) and r.scores == [8.5]
+
+
+# ── the item limit: only the whole-issue prompts may bench stories ───────────
+
+def test_item_limit_text():
+    from lib.prompts._edition_common import item_limit_text
+    assert "bench nothing" in item_limit_text(48, 50, []).lower()
+    t = item_limit_text(63, 50, [7, 9])
+    assert "exactly 13" in t and "63" in t and "50" in t and "7, 9" in t
+    assert "by hand" not in item_limit_text(63, 50, [])
+
+
+def test_only_issue_prompts_may_bench():
+    from lib.prompts._edition_common import ISSUE_OVERRIDES, OVERRIDES
+    assert "Never drop items" in OVERRIDES
+    assert "Never drop items" not in ISSUE_OVERRIDES and "benched" in ISSUE_OVERRIDES
+    for n in ("edit_edition", "critique_edition_issue", "improve_edition_issue"):
+        text = get_prompt(n).system_prompt + get_prompt(n).user_prompt
+        assert "{item_limit}" in text and "benched" in text
+        assert "never drop" not in text.lower()
+        assert "never merge" in text.lower()
+    for n in ("critique_edition_section", "improve_edition_section"):
+        text = get_prompt(n).system_prompt + get_prompt(n).user_prompt
+        assert "never drop" in text.lower() and "benched" not in text

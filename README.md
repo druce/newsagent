@@ -269,7 +269,8 @@ from crossdedupe's "already published" set — your picks are the record of what
    N alternatives) and, per item, a kicker, a one-sentence headline, a source label and N
    alternative kickers. Likely cross-section duplicates are flagged, never merged.
 5. One Opus agent runs the whole-issue loop: issue order, copy edit, kicker de-duplication,
-   and the subtitle.
+   the subtitle, and trimming to `curation.max_items` (50). Stories it leaves out are listed
+   with a reason; stories you added by hand are never left out.
 6. `edition --apply-edit` fetches a candidate image for every item (the article's og:image,
    resized to 600px wide, cached in `download/edition-images/`; missing ones show as
    `- No image: reason`), writes the md, and stamps the issue's stories as published

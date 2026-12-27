@@ -42,6 +42,7 @@ from lib.edition_draft import (
     apply_drafts,
     build_draft_batches,
     build_issue_batch,
+    hand_added_ids,
     validate_issue_loop,
 )
 from lib.edition_session import build_edition_session
@@ -169,14 +170,19 @@ def _apply_drafts(sid: str, db_path: str, now: datetime) -> None:
         for p in problems:
             click.echo(f"  - {p}")
         raise SystemExit(1)
-    issue = build_issue_batch(run_dir, load_style_docs(), recent_kickers(_OUT, now))
+    ids = [int(it["id"]) for s in sections for it in s["items"]]
+    max_items = load_app_config().curation.max_items
+    issue = build_issue_batch(run_dir, load_style_docs(), recent_kickers(_OUT, now),
+                              max_items=max_items, pinned_ids=hand_added_ids(db_path, ids))
     dups = json.loads((run_dir / "merge.json").read_text()).get("duplicates") or []
-    n = sum(len(s["items"]) for s in sections)
+    n = len(ids)
     md = issue.with_suffix(".md")
     click.echo(f"Applied {len(sections)} sections ({n} items), "
                f"{len(dups)} possible duplicate pair(s).")
     for d in dups:
         click.echo(f"  duplicate? ids {d['ids']}: {d['reason']}")
+    if n > max_items:
+        click.echo(f"Over the {max_items}-item limit: the issue edit benches the surplus.")
     click.echo(f"Issue batch: {issue}  prompt {md} ({_kb(md)})")
 
 
@@ -216,6 +222,8 @@ def _apply_issue(sid: str, db_path: str, now: datetime, no_images: bool) -> None
         click.echo(f"Cut: {len(cut)} (MMR {len(cut) - n_ed}, editor {n_ed})")
     else:
         click.echo(f"Cut by MMR: {len(cut)}")
+    for b in result.get("benched") or []:
+        click.echo(f"  benched: {b['kicker']}: {b['summary']} ({b['reason']})")
     _, dupe_notes = merge_duplicates(run_dir, result)
     for note in (result.get("notes") or []) + dupe_notes:
         click.echo(f"  note: {note}")

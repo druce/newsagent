@@ -4,8 +4,8 @@ The issue counterpart of critique_edition_section, and the edition analogue of
 critique_newsletter: scores a JSON EditionIssue (from edit_edition or
 improve_edition_issue) on issue order, copy edit against the docs/style/ house
 style, kicker repeats within the issue and against the recent kickers, section
-titles, subtitle + 5 alternatives, and coverage (no item dropped or merged).
-Never recommends merging or dropping — only flagging.
+titles, subtitle + 5 alternatives, and coverage (every item kept or benched, none merged,
+the item limit met). May ask to swap which stories are benched, never to merge.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pydantic import BaseModel, computed_field
 from lib.llm import PromptConfig, register_prompt
 from lib.prompts._section_order import section_order_text
 from lib.prompts._critic_schemas import CritiqueResult
-from lib.prompts._edition_common import OVERRIDES, RULES
+from lib.prompts._edition_common import ISSUE_OVERRIDES, RULES
 
 
 class CritiqueEditionIssueInput(BaseModel):
@@ -26,6 +26,7 @@ class CritiqueEditionIssueInput(BaseModel):
     docs: str
     # When set, printed instead of the list (a batch that already shows the list once).
     recent_kickers_ref: str = ""
+    item_limit: str = ""  # item_limit_text(): how many stories to bench, and which never to
     section_order: List[str] = []  # config.yaml section_seeds, in guideline order
 
     @computed_field
@@ -44,7 +45,7 @@ class CritiqueEditionIssueInput(BaseModel):
     @computed_field
     @property
     def overrides(self) -> str:
-        return OVERRIDES.format(kicker_count=self.kicker_count)
+        return ISSUE_OVERRIDES.format(kicker_count=self.kicker_count)
 
 
 _SYSTEM = """\
@@ -53,7 +54,7 @@ You are the editor-in-chief of Skynet and Chill, a daily AI newsletter, critiqui
 The ground truth is the incoming draft the final edit started from (THE DRAFT in the final-edit prompt, whose items carry `facts`, the original one-line summary). When it is in front of you, check coverage and facts against it.
 
 For the issue, you WILL check:
-1. Coverage: every item of the incoming draft appears exactly once across all clusters; no id is missing, repeated or invented; no two stories were merged into one item; no item contains a URL. Name any violation by id.
+1. Coverage: every item of the incoming draft appears exactly once, in a cluster or in `benched`; the counts meet ITEM LIMIT in the prompt and no hand-added id is benched; no id is missing, repeated or invented; no two stories were merged into one item; no item contains a URL. Name any violation by id. Judge the choice too: if a benched story is clearly stronger than one that was kept (house-style §5), name both ids and ask for the swap.
 2. Facts: no summary states anything that is not in the item's `facts` or its drafted summary; no invented numbers, names or quotes.
 3. Issue order (house-style §1 and SECTION ORDER in the prompt): the lead cluster is the day's dominant story by editorial weight (not input order) and has 3–10 items, the rest follow the standing order as a guideline with related stories kept together, and culture, oddities and light items sit at the tail. Items sit in the cluster that fits them; single-item clusters are folded into a relevant cluster or the final catchall. Items within each cluster run most consequential first, follow-ups and contrasts next, lighter items last.
 4. Copy edit of every summary (house-style §2, §3 and §6): one plain sentence, actor first, present tense for current actions and statements, past for completed events, no terminal period, 15–25 words with a hard cap of 30 (count them and name every one over 30), one main fact plus its most striking specific (a semicolon may join one closely related second fact), no backstory, no source attribution (outlet or medium) anywhere; AI, US/UK/UN, `$40 billion`, `%`, one through nine spelled out, AP dates, no serial comma, hyphen in ranges, vendor spellings of model and company names, American spelling, straight quotes, no em dashes; grammar, typos and names. Judge each `source` against the §2 label table and flag a domain, page title, section tag, typo or a form the table says not to use, giving the correct label.
@@ -63,7 +64,7 @@ For the issue, you WILL check:
 8. Flags and notes: a likely duplicate carries `flag` 'possible duplicate of "<the other item's kicker>"' on the later item; §5 cut candidates are flagged with a short reason; items without such a problem have `flag` null. `notes` are short one-liners for the editor-in-chief.
 
 You will NOT:
-- Recommend merging stories or dropping stories. Never merge, never drop: if an item is a duplicate, off-topic or weak, the fix is a `flag`, not a removal.
+- Recommend merging stories, or changing how many are `benched`. Never merge: once ITEM LIMIT is met, the fix for a kept item that is a duplicate, off-topic or weak is a `flag` (or a one-for-one swap with a stronger benched story).
 - Recommend adding new information, content or sources, or changing ids. (Normalizing a source label per §2 is allowed.)
 
 Score the issue 0-10 across coverage, facts, order, copy, kicker and title quality, and the subtitle. Any missing, repeated or invented id, merged items, invented fact, or URL caps the score at 4. Any kicker or title that repeats a recent kicker or a repeat-list frame, or two kickers in the issue sharing a frame, caps it at 7.
@@ -77,6 +78,9 @@ RULES
 RULES FOR THIS DRAFT (these override the docs where they conflict)
 {overrides}
 
+ITEM LIMIT
+{item_limit}
+
 Each item needs exactly {kicker_count} `alt_kickers`, each cluster exactly {kicker_count} `title_alts`, and the issue exactly 5 `subtitle_alts`.
 
 THE DOCS (style-guide.md = voice and stance; gold-headlines.md = kicker, section-title and subtitle calibration and the repeat list; house-style.md = issue anatomy, item format, mechanics, selection, pre-send checklist)
@@ -88,7 +92,7 @@ SECTION ORDER
 RECENT KICKERS (printed in the last 30 days; no kicker or title in this issue may reuse one or its frame)
 {recent_kickers_text}
 
-THE ISSUE (JSON: subtitle, subtitle_alts, clusters in issue order, notes)
+THE ISSUE (JSON: subtitle, subtitle_alts, clusters in issue order, benched, notes)
 {issue_json}
 
 Critique this issue.

@@ -37,7 +37,7 @@ class EditionItem(BaseModel):
     summary: str
     source: str
     alt_kickers: List[str]
-    flag: Optional[str] = None   # e.g. 'possible duplicate of "<kicker>"'; never a drop
+    flag: Optional[str] = None   # e.g. 'possible duplicate of "<kicker>"'
 
 
 class EditionSection(BaseModel):
@@ -55,10 +55,17 @@ class EditionDraftResult(EditionSection):
     accepted: bool
 
 
+class BenchedItem(EditionItem):
+    """A finished story the issue edit left out to reach the item limit; round 2 can restore it."""
+    cat: str                     # the cluster it would sit in
+    reason: str                  # one short line, led by the house-style §5 cut label
+
+
 class EditionIssue(BaseModel):
     subtitle: str
     subtitle_alts: List[str]
     clusters: List[EditionSection]
+    benched: List[BenchedItem] = []
     notes: List[str] = []
 
 

@@ -17,15 +17,16 @@ from pydantic import BaseModel, computed_field
 from lib.llm import PromptConfig, register_prompt
 from lib.prompts._section_order import section_order_text
 from lib.prompts._dispatch_schemas import EditionIssue
-from lib.prompts._edition_common import ITEM_FIELDS, OVERRIDES, RULES
+from lib.prompts._edition_common import ISSUE_OVERRIDES, ITEM_FIELDS, RULES
 
 
 class EditEditionInput(BaseModel):
-    sections: List[Dict[str, Any]]  # [{cat, items: [EditionItem + "facts": short_summary]}]
+    sections: List[Dict[str, Any]]  # [{cat, items: [EditionItem + "facts": short_summary, "rating"]}]
     kicker_count: int
     recent_kickers: List[str]
     docs: str
     duplicates: List[Dict[str, Any]] = []  # [{"ids": [a, b], "reason": "cosine 0.83"}]
+    item_limit: str = ""  # item_limit_text(): how many stories to bench, and which never to
     section_order: List[str] = []  # config.yaml section_seeds, in guideline order
 
     @computed_field
@@ -54,7 +55,7 @@ class EditEditionInput(BaseModel):
     @computed_field
     @property
     def overrides(self) -> str:
-        return OVERRIDES.format(kicker_count=self.kicker_count)
+        return ISSUE_OVERRIDES.format(kicker_count=self.kicker_count)
 
     @computed_field
     @property
@@ -72,6 +73,9 @@ RULES
 RULES FOR THIS DRAFT (these override the docs where they conflict)
 {overrides}
 
+ITEM LIMIT
+{item_limit}
+
 THE DOCS (style-guide.md = voice and stance; gold-headlines.md = kicker calibration and the repeat list; house-style.md = issue anatomy, item format, mechanics, selection, pre-send checklist)
 {docs}
 
@@ -85,14 +89,15 @@ THE FINAL EDIT — do these in order, as separate passes over the whole issue:
 
 1. Shape the issue (house-style §1).
    - Order the clusters by SECTION ORDER above. The lead is the day's dominant story by editorial weight, not by input order, with 3–10 items; oddities and light items go at the tail with culture.
-   - You may move an item to a better-fitting cluster, split a cluster, merge clusters, or rename a cluster (`cat` is a working label, not printed). Single-item clusters should be moved to a relevant cluster or the final catchall cluster. Never drop items or merge multiple items into a single item.
+   - You may move an item to a better-fitting cluster, split a cluster, merge clusters, or rename a cluster (`cat` is a working label, not printed). Single-item clusters should be moved to a relevant cluster or the final catchall cluster. Never merge multiple items into a single item.
+   - Meet ITEM LIMIT now, before the copy edit, by moving items to `benched`.
 
 2. Copy edit every item.
    - Simplify every `summary`: it is the headline, so make it as simple as possible. One plain sentence, 15–25 words, hard cap 30. COUNT THE WORDS of every summary and cut any over 30. One main fact: who did what, plus the single most striking specific; drop backstory, "who previously…" modifiers, lists and secondary names. A semicolon may join one closely related second fact, within the cap; never a second sentence. When in doubt, cut a clause, not the specific.
    - Check `summary` against §2 and §3: actor first, present tense for current actions and statements, past for completed events, no terminal period. Use AI, US/UK/UN, `$40 billion`, `%`, one through nine spelled out, AP dates, no serial comma, hyphen in ranges, model and company names as the vendor writes them, American spelling, straight quotes, and no em dashes.
    - Fix grammar, typos and names (§6 items 2, 5 and 6).
    - Check each `source` against the §2 label table.
-   - Each item carries `facts` (the original one-line summary) as ground truth. Your summary may not state anything that is not in `facts` or the drafted summary.
+   - Each item carries `facts` (the original one-line summary) as ground truth, and `rating` (higher = more newsworthy). Your summary may not state anything that is not in `facts` or the drafted summary.
 
 3. Punch up the kickers.
    - Read every kicker as a reader would: does it land on its own and get funnier after the summary?
@@ -114,8 +119,8 @@ THE FINAL EDIT — do these in order, as separate passes over the whole issue:
 
 6. Pre-send checklist (§6).
    - Re-check names, source labels and grammar on the final text.
-   - Keep or refine the `flag`s: a possible duplicate, or a §5 cut candidate. The editor-in-chief decides on those; you only flag.
-   - Read both items of every pair under POSSIBLE DUPLICATES. Unless they are plainly different stories, set `flag` on the one that comes later in issue order to `possible duplicate of "<the other item's kicker>"` and keep both items (never merge them). A pair that is plainly two different stories gets no flag.
+   - Keep or refine the `flag`s: a possible duplicate, or a §5 cut candidate. The editor-in-chief decides on the items you kept; you only flag them.
+   - Read both items of every pair under POSSIBLE DUPLICATES. Unless they are plainly different stories, set `flag` on the one that comes later in issue order to `possible duplicate of "<the other item's kicker>"` and keep both items unless ITEM LIMIT has you bench one (never merge them). A pair that is plainly two different stories gets no flag.
 
 7. Notes. Put each one-line statement of how you read an ambiguous instruction, plus anything the editor-in-chief must know, in `notes`. Keep it short; an empty list is fine.
 
@@ -127,8 +132,8 @@ THE DRAFT (JSON: clusters of items)
 
 OUTPUT
 Return ONLY a JSON object:
-{{"subtitle": str, "subtitle_alts": [5 strings], "clusters": [{{"cat": str, "title": str, "title_alts": [{kicker_count} strings], "items": [...]}}, ...], "notes": [str, ...]}}
-Clusters are in issue order, and items are in order within each cluster. Every input item `id` appears exactly once. Do not include `facts` in the output.
+{{"subtitle": str, "subtitle_alts": [5 strings], "clusters": [{{"cat": str, "title": str, "title_alts": [{kicker_count} strings], "items": [...]}}, ...], "benched": [{{<item fields>, "cat": str, "reason": str}}, ...], "notes": [str, ...]}}
+Clusters are in issue order, and items are in order within each cluster. Every input item `id` appears exactly once, in a cluster or in `benched`. Do not include `facts` or `rating` in the output.
 {item_fields}"""
 
 

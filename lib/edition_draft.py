@@ -25,6 +25,7 @@ from lib.edition import (ISSUE_BATCHES, ISSUE_RESULTS, _check_items, _fresh_dir,
                          _write_batch, validate_issue)
 from lib.embeddings import embed_texts
 from lib.appconfig import load_app_config
+from lib.prompts._edition_common import item_limit, item_limit_text
 from lib.prompts._dispatch_schemas import EditionDraftResult, EditionIssueResult, EditionSection
 from lib.prompts.critique_edition_issue import (
     CRITIQUE_EDITION_ISSUE,
@@ -211,15 +212,24 @@ def _load_rows(db_path: str, ids: list[int]) -> list[dict]:
         return []
     with sqlite3.connect(db_path) as conn:
         found = {r[0]: r for r in conn.execute(
-            "SELECT id, title, short_summary, embedding, cat FROM published_articles "
+            "SELECT id, title, short_summary, embedding, cat, rating FROM published_articles "
             f"WHERE id IN ({','.join('?' for _ in ids)})", ids)}
     rows = []
     for i in ids:
         if i in found:
-            _, title, short, emb, cat = found[i]
+            _, title, short, emb, cat, rating = found[i]
             rows.append({"id": i, "title": title, "short_summary": short,
-                         "embedding": json.loads(emb) if emb else None, "cat": cat})
+                         "embedding": json.loads(emb) if emb else None, "cat": cat,
+                         "rating": rating})
     return rows
+
+
+def hand_added_ids(db_path: str, ids: list[int]) -> list[int]:
+    """Those of `ids` the editor added by hand; the issue edit never benches them."""
+    with sqlite3.connect(db_path) as conn:
+        return [r[0] for r in conn.execute(
+            "SELECT id FROM published_articles WHERE manual = 1 "
+            f"AND id IN ({','.join('?' for _ in ids)}) ORDER BY id", ids)]
 
 
 def apply_drafts(run_dir: Path, db_path: str) -> tuple[list[dict], list[str], list[str]]:
@@ -252,9 +262,11 @@ def apply_drafts(run_dir: Path, db_path: str) -> tuple[list[dict], list[str], li
     ids = [it["id"] for s in sections for it in s["items"]]
     rows = _load_rows(db_path, ids)
     facts = {r["id"]: r["short_summary"] or "" for r in rows}
+    ratings = {r["id"]: r["rating"] for r in rows}
     for sec in sections:
         for it in sec["items"]:
             it["facts"] = facts.get(it["id"], "")
+            it["rating"] = ratings.get(it["id"])  # a hint for which stories to bench
     (run_dir / "sections.json").write_text(json.dumps(sections, indent=1))
     dups = duplicate_shortlist(rows)
     (run_dir / "merge.json").write_text(json.dumps({"duplicates": dups}, indent=1))
@@ -267,7 +279,7 @@ part has three prompts (WRITE, CRITIQUE, IMPROVE), each with a system and user p
 Run this loop yourself:
 
 1. Edit: follow `=== WRITE SYSTEM ===` and `=== WRITE USER ===` (the final edit:
-   issue order, copy edit, kickers, section titles, subtitle, flags for the possible
+   issue order, trimming to ITEM LIMIT, copy edit, kickers, section titles, subtitle, flags for the possible
    duplicates, notes) and produce the issue JSON.
 2. Critique: take `=== CRITIQUE SYSTEM ===` and `=== CRITIQUE USER TEMPLATE ===`,
    substitute your CURRENT issue JSON for `{iss}` in the template, and act as the
@@ -285,11 +297,12 @@ The CRITIQUE and IMPROVE templates point back to THE DOCS and the recent-kickers
 list in `=== WRITE USER ===` instead of repeating them; use those for every step.
 
 Write the FINAL result to the result file as JSON matching the output schema: the
-issue fields (subtitle, subtitle_alts, clusters, notes) plus `iterations` (number of
+issue fields (subtitle, subtitle_alts, clusters, benched, notes) plus `iterations` (number of
 improvements made), `scores` (every critique score, in order), `feedbacks` (every
 critique feedback, in order) and `accepted` (the last critique's accept, or true if
-its score >= {thr}). Every input item id appears exactly once; never merge or drop
-items; never emit links; do not include `facts`.
+its score >= {thr}). Every input item id appears exactly once, in a cluster or
+in `benched` (only as many as ITEM LIMIT says); never merge items; never emit links; do not
+include `facts` or `rating`.
 
 Output schema:
 {schema}
@@ -297,30 +310,39 @@ Output schema:
 
 
 def build_issue_batch(run_dir: Path, docs: str, recent: list[str],
-                      section_order: list[str] | None = None) -> Path:
+                      section_order: list[str] | None = None,
+                      max_items: int | None = None,
+                      pinned_ids: list[int] | tuple[int, ...] = ()) -> Path:
     """The single whole-issue loop batch from sections.json + merge.json; returns its .json.
 
-    `section_order` is the guideline section order (default: config.yaml section_seeds)."""
+    `section_order` is the guideline section order (default: config.yaml section_seeds).
+    The agent benches stories down to `max_items` (default: config.yaml curation.max_items),
+    never one of `pinned_ids` (stories added by hand)."""
     run_dir = Path(run_dir)
     if section_order is None:
         section_order = list(load_app_config().section_seeds)
+    if max_items is None:
+        max_items = load_app_config().curation.max_items
     sections = json.loads((run_dir / "sections.json").read_text())
     merge_path = run_dir / "merge.json"
     duplicates = (json.loads(merge_path.read_text()).get("duplicates") or []
                   if merge_path.exists() else [])
     kicker_count = int(json.loads(
         (run_dir / DRAFT_BATCHES / "batch-000.json").read_text())["kicker_count"])
+    ids = [it["id"] for sec in sections for it in sec["items"]]
+    limit = item_limit_text(len(ids), item_limit(max_items, pinned_ids), pinned_ids)
     write_user = _render_edit(EditEditionInput(
         sections=sections, kicker_count=kicker_count, recent_kickers=recent,
-        docs=docs, duplicates=duplicates, section_order=section_order))
+        docs=docs, duplicates=duplicates, section_order=section_order,
+        item_limit=limit))
     critique_user = _render_critique_issue(CritiqueEditionIssueInput(
         issue_json=_ISSUE_PLACEHOLDER, kicker_count=kicker_count,
         recent_kickers=[], recent_kickers_ref=_RECENT_POINTER, docs=_DOCS_POINTER,
-        section_order=section_order))
+        section_order=section_order, item_limit=limit))
     improve_user = _render_improve_issue(ImproveEditionIssueInput(
         issue_json=_ISSUE_PLACEHOLDER, feedback=_FEEDBACK_PLACEHOLDER,
         kicker_count=kicker_count, recent_kickers=[], recent_kickers_ref=_RECENT_POINTER,
-        docs=_DOCS_POINTER, section_order=section_order))
+        docs=_DOCS_POINTER, section_order=section_order, item_limit=limit))
     header = _ISSUE_LOOP_HEADER.format(
         iss=_ISSUE_PLACEHOLDER, fb=_FEEDBACK_PLACEHOLDER, thr=ACCEPT_THRESHOLD,
         edits=MAX_EDITS, schema=json.dumps(EditionIssueResult.model_json_schema(), indent=1))
@@ -334,7 +356,7 @@ def build_issue_batch(run_dir: Path, docs: str, recent: list[str],
     ])
     meta = {
         "kind": "edition-issue-loop", "kicker_count": kicker_count,
-        "ids": [it["id"] for sec in sections for it in sec["items"]],
+        "ids": ids, "max_items": max_items, "pinned_ids": sorted(set(pinned_ids)),
         "max_edits": MAX_EDITS, "accept_threshold": ACCEPT_THRESHOLD,
         "output_schema": EditionIssueResult.model_json_schema(),
     }

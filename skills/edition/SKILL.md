@@ -227,14 +227,16 @@ runs the write → critique → improve loop described in its batch header. Then
 Prints `Applied N sections (M items), D possible duplicate pair(s).`, any
 `duplicate?` pairs, and the issue batch path. If it lists batches that are not ready
 (exit 1), re-dispatch only those agents and apply again. Duplicates are only flagged;
-both stories stay in the issue, and Step 6 marks each with `- Possible duplicate: "<other
+both stories stay in the issue unless Step 5 benches one, and Step 6 marks each with `- Possible duplicate: "<other
 kicker>" (cosine …)`.
 
 ## Step 5: the whole-issue edit
 
 Dispatch ONE agent (`description: "Edition issue edit"`) on
 `edition-issue-batches/batch-000.md` → `edition-issue-results/batch-000.json`. It runs the
-whole-issue edit → critique → improve loop. The prompt is large, so the chunked-Read line
+whole-issue edit → critique → improve loop. Over `curation.max_items` stories (50 in
+`config.yaml`), it also moves the weakest to `benched`, each with a reason, so exactly 50 stay;
+hand-added stories are never benched, and `check_batch.py` enforces both. The prompt is large, so the chunked-Read line
 matters.
 
 ## Step 6: render and stamp
@@ -259,6 +261,7 @@ Report to the user:
 - the cluster, item and flag counts
 - the duplicate pairs from Step 4
 - the `Published:` and `Cut:` lines
+- every `benched:` line (stories the issue edit left out to reach the limit)
 - every `note:` and `warning:` line (from Step 4 and Step 6)
 
 Editor notes are plain bullet lines, `- Label: text`: `Alt subtitles`, `Stories` (item

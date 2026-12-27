@@ -2,7 +2,7 @@
 
 The issue counterpart of improve_edition_section: applies critique_edition_issue's
 feedback to a JSON EditionIssue and returns the revised EditionIssue, holding the
-final-edit contract (never merge, never drop, every id exactly once, no URLs).
+final-edit contract (never merge, bench only to the item limit, every id exactly once, no URLs).
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pydantic import BaseModel, computed_field
 from lib.llm import PromptConfig, register_prompt
 from lib.prompts._section_order import section_order_text
 from lib.prompts._dispatch_schemas import EditionIssue
-from lib.prompts._edition_common import ITEM_FIELDS, OVERRIDES, RULES
+from lib.prompts._edition_common import ISSUE_OVERRIDES, ITEM_FIELDS, RULES
 
 
 class ImproveEditionIssueInput(BaseModel):
@@ -24,6 +24,7 @@ class ImproveEditionIssueInput(BaseModel):
     docs: str
     # When set, printed instead of the list (a batch that already shows the list once).
     recent_kickers_ref: str = ""
+    item_limit: str = ""  # item_limit_text(): how many stories to bench, and which never to
     section_order: List[str] = []  # config.yaml section_seeds, in guideline order
 
     @computed_field
@@ -42,7 +43,7 @@ class ImproveEditionIssueInput(BaseModel):
     @computed_field
     @property
     def overrides(self) -> str:
-        return OVERRIDES.format(kicker_count=self.kicker_count)
+        return ISSUE_OVERRIDES.format(kicker_count=self.kicker_count)
 
     @computed_field
     @property
@@ -54,7 +55,7 @@ _SYSTEM = """\
 You are the managing editor of Skynet and Chill, a daily AI newsletter, revising your final edit of today's issue based on the editor-in-chief's critique. Apply the critique's recommendations precisely, then re-read the whole issue once more as a subscriber would. Do NOT add new information, do NOT introduce new stories, and do NOT change ids. You may normalize a `source` label per the house-style §2 label table.
 
 The final-edit contract holds even if the critique says otherwise:
-- Never merge and never drop stories. If the critique asks you to remove or combine an item, keep it and set its `flag` instead. Every item id stays exactly once across the clusters. You never write URLs.
+- Never merge stories, and keep the number of `benched` items exactly as ITEM LIMIT (in the prompt) says. If the critique asks you to swap a kept story with a benched one, do it one for one; if it asks you to remove or combine an item otherwise, keep it and set its `flag` instead. Every item id stays exactly once, in a cluster or in `benched`. You never write URLs.
 - Every summary states only what its original `facts` or drafted summary support (the incoming draft in the final-edit prompt, when it is in front of you).
 - Clusters follow SECTION ORDER (in the prompt). You may reorder clusters and items, move an item to a better-fitting cluster, or rename a cluster's `cat` (a working label, not printed). Keep a section title and its alternatives unless the critique asks for a change or a move made the title stop fitting; section titles stay 2–6 words, in sentence case like the gold section headlines.
 - When you replace a kicker, title or subtitle, the new one must not share a pun word or frame with any other kicker or title in the issue, and must not repeat the gold-headlines repeat list or the recent kickers. Keep the pun word out of the summary.
@@ -68,6 +69,9 @@ RULES
 
 RULES FOR THIS DRAFT (these override the docs where they conflict)
 {overrides}
+
+ITEM LIMIT
+{item_limit}
 
 THE DOCS (style-guide.md = voice and stance; gold-headlines.md = kicker, section-title and subtitle calibration and the repeat list; house-style.md = issue anatomy, item format, mechanics, selection, pre-send checklist)
 {docs}
@@ -88,8 +92,8 @@ Revise the issue.
 
 OUTPUT
 Return ONLY the revised issue as a JSON object:
-{{"subtitle": str, "subtitle_alts": [5 strings], "clusters": [{{"cat": str, "title": str, "title_alts": [{kicker_count} strings], "items": [...]}}, ...], "notes": [str, ...]}}
-Clusters are in issue order, and items are in order within each cluster. Every item `id` of the current issue appears exactly once. Do not include `facts` in the output.
+{{"subtitle": str, "subtitle_alts": [5 strings], "clusters": [{{"cat": str, "title": str, "title_alts": [{kicker_count} strings], "items": [...]}}, ...], "benched": [{{<item fields>, "cat": str, "reason": str}}, ...], "notes": [str, ...]}}
+Clusters are in issue order, and items are in order within each cluster. Every item `id` of the current issue appears exactly once, in a cluster or in `benched`. Do not include `facts` or `rating` in the output.
 {item_fields}"""
 
 

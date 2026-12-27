@@ -298,3 +298,48 @@ def test_rebuilding_batches_clears_stale_results(tmp_path, tmp_db):
     stale2.write_text("{}")
     build_issue_batch(tmp_path, "DOCS", [])
     assert not stale2.exists() and (tmp_path / ISSUE_BATCHES / "batch-000.json").exists()
+
+
+# ── the issue batch carries the item limit ───────────────────────────────────
+
+def test_issue_batch_carries_limit_and_hand_added(tmp_path):
+    from lib.edition_draft import build_issue_batch
+    _issue_run(tmp_path)
+    ids = [it["id"] for s in json.loads((tmp_path / "sections.json").read_text())
+           for it in s["items"]]
+    path = build_issue_batch(tmp_path, "DOCS", [], max_items=len(ids) - 1, pinned_ids=[ids[0]])
+    meta = json.loads(path.read_text())
+    assert meta["max_items"] == len(ids) - 1 and meta["pinned_ids"] == [ids[0]]
+    text = path.with_suffix(".md").read_text()
+    assert text.count("ITEM LIMIT") >= 3 and "exactly 1" in text
+    assert "never merge or drop" not in text.lower()
+
+
+def test_check_batch_rejects_an_untrimmed_issue(tmp_path):
+    from lib.edition_draft import ISSUE_RESULTS, build_issue_batch
+    _issue_run(tmp_path)
+    ids = [it["id"] for s in json.loads((tmp_path / "sections.json").read_text())
+           for it in s["items"]]
+    build_issue_batch(tmp_path, "DOCS", [], max_items=len(ids) - 1)
+    res = tmp_path / ISSUE_RESULTS / "batch-000.json"
+    res.parent.mkdir(exist_ok=True)
+
+    def check(kept, benched):
+        res.write_text(json.dumps({**_issue([kept]), "benched": [
+            {**_item(i), "cat": "Chips", "reason": "Regional"} for i in benched]}))
+        return subprocess.run([sys.executable, "tools/check_batch.py", str(res)],
+                              capture_output=True, text=True)
+    bad = check(ids, [])
+    assert bad.returncode == 1 and "over the limit" in bad.stdout
+    good = check(ids[:-1], ids[-1:])
+    assert good.returncode == 0, good.stdout
+
+
+def test_hand_added_ids(tmp_db):
+    from lib.edition_draft import hand_added_ids
+    init_db(tmp_db)
+    with sqlite3.connect(tmp_db) as conn:
+        for i, manual in ((1, 0), (2, 1), (3, 1)):
+            conn.execute("INSERT INTO published_articles (id, session_id, url, manual) "
+                         "VALUES (?, 's', ?, ?)", (i, f"u{i}", manual))
+    assert hand_added_ids(tmp_db, [1, 2]) == [2] and hand_added_ids(tmp_db, []) == []

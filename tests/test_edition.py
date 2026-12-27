@@ -344,3 +344,69 @@ def test_apply_edit_looks_up_urls_strips_tracking_and_places_images(tmp_db, tmp_
     assert "- No image: fetch failed" in md
     assert md.index("https://b.com/2") < md.index("https://a.com/1)")
     assert "utm_source" not in md and "# AI Reading for Sunday November 15" in md
+
+
+# ── the issue edit may bench stories (max_items) ─────────────────────────────
+
+def _trim(kept, benched, *, max_items=2, pinned=(), ids=None):
+    """validate_issue errors for an issue keeping `kept` and benching `benched`."""
+    issue = {"subtitle": "S", "subtitle_alts": list("abcde"), "notes": [],
+             "clusters": [{**T, "cat": "A", "items": [_item(i) for i in kept]}],
+             "benched": [{**_item(i), "cat": "A", "reason": "Regional"} for i in benched]}
+    batch = {"ids": ids or sorted({*kept, *benched}), "kicker_count": 3,
+             "max_items": max_items, "pinned_ids": list(pinned)}
+    if max_items is None:
+        del batch["max_items"]
+    return validate_issue(issue, batch)[0]
+
+
+def test_bench_exact_surplus_is_valid():
+    assert _trim([1, 2], [3]) == []
+    assert _trim([1, 2], []) == []
+
+
+@pytest.mark.parametrize("kept,benched,kw,expect", [
+    ([1, 2, 3], [], {}, "over the limit of 2"),
+    ([1], [2, 3], {}, "keep exactly 2"),
+    ([1], [2], {}, "keep exactly 2"),
+    ([1, 2], [2], {}, "duplicate ids"),
+    ([1, 2], [], {"ids": [1, 2, 3]}, "missing ids"),
+    ([1, 2], [3], {"pinned": [3]}, "added by hand"),
+    ([1, 2], [3], {"max_items": None}, "takes no benched"),
+])
+def test_bench_rules(kept, benched, kw, expect):
+    assert any(expect in e for e in _trim(kept, benched, **kw))
+
+
+def test_hand_added_stories_may_exceed_the_limit():
+    assert _trim([1, 2, 3], [4], pinned=[1, 2, 3]) == []
+    assert any("over the limit of 3" in e for e in _trim([1, 2, 3, 4], [], pinned=[1, 2, 3]))
+
+
+def test_bench_needs_a_reason_and_clusters_need_items():
+    issue = {"subtitle": "S", "subtitle_alts": list("abcde"),
+             "clusters": [{**T, "cat": "A", "items": [_item(1)]}, {**T, "cat": "B", "items": []}],
+             "benched": [{**_item(2), "cat": "A", "reason": " "}]}
+    errors = validate_issue(issue, {"ids": [1, 2], "kicker_count": 3, "max_items": 1})[0]
+    assert "id 2: benched without a reason" in errors
+    assert "cluster 1: no items" in errors
+
+
+def test_apply_edit_renders_and_stamps_only_kept_stories(tmp_db, tmp_path, monkeypatch):
+    _fake_embed(monkeypatch)
+    a = _insert(tmp_db, url="https://a.com/1")
+    b = _insert(tmp_db, url="https://a.com/2", published_at="2026-11-15T08:00:00")
+    run_dir = tmp_path / "runs" / "x"
+    for d in ("edition-issue-batches", "edition-issue-results"):
+        (run_dir / d).mkdir(parents=True)
+    (run_dir / "edition-issue-batches" / "batch-000.json").write_text(
+        json.dumps({"ids": [a, b], "kicker_count": 3, "max_items": 1, "pinned_ids": []}))
+    (run_dir / "edition-issue-results" / "batch-000.json").write_text(json.dumps(
+        {"subtitle": "Sub", "subtitle_alts": list("abcde"), "notes": [],
+         "clusters": [{**T, "cat": "A", "items": [_item(a)]}],
+         "benched": [{**_item(b), "cat": "A", "reason": "Regional"}]}))
+    path, _, st = apply_edit(run_dir, tmp_db, tmp_path / "out", images=False,
+                             now=datetime(2026, 11, 15, 9), pool_ids=[a, b],
+                             window_start_iso="2026-11-14T12:00:00")
+    assert "a.com/1" in path.read_text() and "a.com/2" not in path.read_text()
+    assert (st["stamped"], st["released"]) == (1, 1) and _pa(tmp_db, b)[0] is None

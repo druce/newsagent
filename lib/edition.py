@@ -25,6 +25,7 @@ from lib.embeddings import embed_texts
 from lib.edition_images import DEFAULT_IMAGE_DIR, fetch_item_images
 
 from lib.prompts._dispatch_schemas import EditionIssue
+from lib.prompts._edition_common import item_limit
 from lib.utilities import strip_tracking_params
 
 ISSUE_BATCHES = "edition-issue-batches"
@@ -100,18 +101,39 @@ def _check_items(items: list, batch: dict) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+def _bench_errors(issue: EditionIssue, batch: dict) -> list[str]:
+    """The item limit: bench exactly the surplus, never a hand-added story."""
+    errors = [f"id {b.id}: benched without a reason" for b in issue.benched if not b.reason.strip()]
+    if batch.get("max_items") is None:  # a batch written before the limit existed
+        return errors + (["this batch takes no benched stories"] if issue.benched else [])
+    pinned = {int(i) for i in batch.get("pinned_ids") or []}
+    hand = sorted(b.id for b in issue.benched if b.id in pinned)
+    if hand:
+        errors.append(f"benched ids the editor added by hand: {hand}; bench others instead")
+    limit = item_limit(batch["max_items"], pinned)
+    kept, want = sum(len(c.items) for c in issue.clusters), min(limit, len(batch.get("ids", [])))
+    if kept > limit:
+        errors.append(f"{kept} items kept, over the limit of {limit}: bench {kept - limit} more")
+    elif kept < want:
+        errors.append(f"{kept} items kept; keep exactly {want}: return {want - kept} from benched")
+    return errors
+
+
 def validate_issue(result: dict, batch: dict) -> tuple[list[str], list[str]]:
     try:
         issue = EditionIssue.model_validate(result)
     except ValidationError as exc:
         return [f"schema: {exc.errors()[:3]}"], []
-    errors, warnings = _check_items([it for c in issue.clusters for it in c.items], batch)
+    errors, warnings = _check_items([*(it for c in issue.clusters for it in c.items), *issue.benched], batch)
+    errors += _bench_errors(issue, batch)
     if not issue.subtitle.strip():
         errors.append("empty subtitle")
     if len(issue.subtitle_alts) != SUBTITLE_ALTS:
         errors.append(f"subtitle_alts has {len(issue.subtitle_alts)}, need {SUBTITLE_ALTS}")
     n = batch.get("kicker_count")
     for i, c in enumerate(issue.clusters):
+        if not c.items:
+            errors.append(f"cluster {i}: no items")
         if not c.title.strip():
             errors.append(f"cluster {i}: empty title")
         if n is not None and len(c.title_alts) != n:
@@ -223,7 +245,8 @@ def apply_edit(run_dir: Path, db_path: str, out_dir: Path,
     if errors:
         raise ValueError("final edit failed validation: " + "; ".join(errors))
     issue = EditionIssue.model_validate(result).model_dump()
-    urls = _urls_by_id(db_path, [int(i) for i in batch["ids"]])
+    kept = [int(it["id"]) for c in issue["clusters"] for it in c["items"]]  # not the benched ones
+    urls = _urls_by_id(db_path, kept)
     rel_images, stats = None, None
     if images:
         fetched = fetch_item_images(urls, cache_dir=image_dir)
@@ -246,7 +269,7 @@ def apply_edit(run_dir: Path, db_path: str, out_dir: Path,
         latest.write_text(md)
     stamped = None
     if window_start_iso is not None:
-        stamped = stamp_edition(db_path, [int(i) for i in batch["ids"]],
+        stamped = stamp_edition(db_path, kept,
                                 window_start_iso, now.isoformat(timespec="seconds"),
                                 pool_ids=pool_ids)
     return path, stats, stamped
