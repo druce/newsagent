@@ -87,21 +87,57 @@ def article_body_from_post_content(html: str) -> Optional[str]:
         return trafilatura.extract(joined, include_comments=False, include_tables=False)
 
 
+_BODYTEXT_MIN_CHARS = 300
+_BODYTEXT_BLOCKS = frozenset({"p", "h2", "h3", "h4", "blockquote", "ul", "ol", "pre"})
+
+
+def article_body_from_bodytext(html: str) -> Optional[str]:
+    """Return the story text held as direct children of ``div.bodytext``.
+
+    The Register (2026 layout) puts a "TOP STORIES" ``<article>`` ahead of the
+    story, and trafilatura extracts that sidebar for every page. The real body
+    is the ``<p>`` (and subhead/quote/list) children of ``div.bodytext``,
+    interleaved with ad slots and a floating "READ MORE" list, which are
+    ``<div>`` children and so skipped here. Returns None when there is no such
+    container or it holds under ``_BODYTEXT_MIN_CHARS`` of text.
+    """
+    if "bodytext" not in (html or ""):
+        return None
+    soup = BeautifulSoup(html, "html.parser")
+    body = soup.select_one("div.bodytext")
+    if body is None:
+        return None
+    parts = [
+        child.get_text(" ", strip=True)
+        for child in body.find_all(True, recursive=False)
+        if child.name in _BODYTEXT_BLOCKS
+    ]
+    text = "\n".join(p for p in parts if p)
+    return text if len(text) >= _BODYTEXT_MIN_CHARS else None
+
+
 def extract_article_text(html: str) -> Optional[str]:
     """Extract article body text from a page's HTML.
 
-    Tries trafilatura first, then two fallbacks: the ``__NEXT_DATA__``
-    ``articleBody`` (for JS-rendered sites like HackerNoon) and the joined
-    ``div.post-content`` blocks (for split bodies like Ars Technica). Returns
-    whichever source yields the most text, so ordinary pages keep their
-    trafilatura extract.
+    Tries trafilatura first, then three fallbacks: the ``__NEXT_DATA__``
+    ``articleBody`` (for JS-rendered sites like HackerNoon), the joined
+    ``div.post-content`` blocks (for split bodies like Ars Technica) and the
+    ``div.bodytext`` children (The Register). Returns whichever source yields
+    the most text, so ordinary pages keep their trafilatura extract — except
+    that a ``div.bodytext`` body wins outright when trafilatura's text does not
+    contain its opening, since then trafilatura grabbed something else (The
+    Register's sidebar, which can be longer than a short story).
     """
     with HTML_PARSE_LOCK:
         traf = trafilatura.extract(html, include_comments=False, include_tables=False)
+    bodytext = article_body_from_bodytext(html)
+    if bodytext and (not traf or bodytext.split("\n", 1)[0][:80] not in traf):
+        return bodytext
     candidates = [
         traf,
         article_body_from_next_data(html),
         article_body_from_post_content(html),
+        bodytext,
     ]
     return max((c for c in candidates if c), key=len, default=traf)
 

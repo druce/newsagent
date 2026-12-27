@@ -46,3 +46,30 @@ def test_url_is_blocked_exact_and_subdomain():
     assert not url_is_blocked("https://notfool.com/a", blocked)
     assert not url_is_blocked("", blocked)
     assert not url_is_blocked("https://anything.com/a", frozenset())
+
+
+def test_section_seeds_default_empty(tmp_path):
+    assert load_app_config(tmp_path / "nope.yaml").section_seeds == ()
+    p = tmp_path / "config.yaml"
+    p.write_text("blocked_domains:\n  - fool.com\n")
+    assert load_app_config(p).section_seeds == ()
+
+
+def test_section_seeds_loaded_in_order_stripped_deduped(tmp_path):
+    p = tmp_path / "config.yaml"
+    p.write_text(
+        "section_seeds:\n"
+        "  - ' Cybersecurity and Hacks '\n"
+        "  - Nvidia\n"
+        "  - nvidia\n"
+        "  - ''\n"
+        "  - China\n"
+    )
+    assert load_app_config(p).section_seeds == ("Cybersecurity and Hacks", "Nvidia", "China")
+
+
+def test_malformed_section_seeds_raises(tmp_path):
+    p = tmp_path / "config.yaml"
+    p.write_text("section_seeds: Nvidia\n")
+    with pytest.raises(ValueError, match="section_seeds"):
+        load_app_config(p)

@@ -86,6 +86,42 @@ def _domain_of(url: str) -> str:
     return urlparse(url).hostname or ""
 
 
+# A site redesign can make extraction return the same boilerplate (a sidebar,
+# a cookie banner) for every article on a domain — The Register's "TOP STORIES"
+# sidebar went unnoticed for weeks. This many distinct URLs on one domain with
+# byte-identical text is flagged.
+_IDENTICAL_TEXT_MIN_URLS = 3
+
+
+def _identical_text_groups(successes: list[tuple[str, str, str]]) -> list[dict]:
+    """Group downloads whose extracted text is identical across distinct final
+    URLs on the same domain. Returns ``[{domain, urls, chars, preview}]`` for
+    groups of at least ``_IDENTICAL_TEXT_MIN_URLS`` URLs. Unreadable files are
+    skipped."""
+    by_key: dict[tuple[str, str], set[str]] = {}
+    texts: dict[str, str] = {}
+    for _initial, final_url, text_path in successes:
+        try:
+            text = Path(text_path).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not text.strip():
+            continue
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        texts[digest] = text
+        by_key.setdefault((_domain_of(final_url), digest), set()).add(final_url)
+    return [
+        {
+            "domain": domain,
+            "urls": sorted(urls),
+            "chars": len(texts[digest]),
+            "preview": " ".join(texts[digest].split())[:80],
+        }
+        for (domain, digest), urls in sorted(by_key.items())
+        if len(urls) >= _IDENTICAL_TEXT_MIN_URLS
+    ]
+
+
 def _http_fetch(url: str) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
     """Single-URL httpx fetch + trafilatura extract.
 
@@ -595,6 +631,15 @@ def cli(db_path: str, session_id: str, max_urls: int | None, parallel: int,
         for f in failures:
             click.echo(f"  - [{f['phase']}] {f['url']}: {f['error']}", err=True)
 
+    identical = _identical_text_groups(successes)
+    for g in identical:
+        click.echo(
+            f"WARNING: {len(g['urls'])} {g['domain']} articles extracted identical "
+            f"text ({g['chars']} chars: \"{g['preview']}\") — likely boilerplate, "
+            f"not the article body; check lib/fetch/extract.py for this site.",
+            err=True,
+        )
+
     if blocked_initial_urls:
         state.headline_data = [
             h for h in state.headline_data if h["url"] not in blocked_initial_urls
@@ -623,6 +668,7 @@ def cli(db_path: str, session_id: str, max_urls: int | None, parallel: int,
         ),
         "failures": failures,
         "blocked": blocked_records,
+        "identical_text": identical,
     }, indent=2))
 
     click.echo(

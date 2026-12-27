@@ -6,14 +6,24 @@ Multi-dimensional legacy scores collapsed to unified CritiqueResult schema:
 """
 from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import List
+
+from pydantic import BaseModel, computed_field
 
 from lib.llm import PromptConfig, register_prompt
+from lib.prompts._section_order import section_order_text
 from lib.prompts._critic_schemas import CritiqueResult
 
 
 class CritiqueNewsletterInput(BaseModel):
     newsletter_markdown: str
+    section_order: List[str] = []  # config.yaml section_seeds, in guideline order
+
+    @computed_field
+    @property
+    def section_order_text(self) -> str:
+        return section_order_text(self.section_order)
+
 
 
 _SYSTEM = """\
@@ -67,6 +77,9 @@ For each issue found, provide:
 Return overall score 0-10, concrete prioritized feedback, and accept=true if score >= 8.0."""
 
 _USER = """\
+Section order rule (judge the order of the ## sections against it; "Other News" stays last):
+{section_order_text}
+
 Newsletter draft:
 {newsletter_markdown}
 

@@ -683,3 +683,47 @@ def test_download_blocks_domains_pre_and_post_redirect(tmp_path, tmp_db, monkeyp
     report = json.loads((tmp_path / "runs" / "d1" / "download.json").read_text())
     wheres = {b["where"] for b in report["blocked"]}
     assert wheres == {"pre-fetch", "post-redirect"}
+
+
+def test_identical_text_groups_flags_same_domain_duplicates(tmp_path):
+    from lib.steps.download import _identical_text_groups
+
+    def write(name, text):
+        p = tmp_path / name
+        p.write_text(text)
+        return str(p)
+
+    sidebar = "TOP STORIES\nAI\n-\nsame sidebar for every page"
+    successes = [
+        ("u1", "https://www.theregister.com/a", write("r1.txt", sidebar)),
+        ("u2", "https://www.theregister.com/b", write("r2.txt", sidebar)),
+        ("u3", "https://www.theregister.com/c", write("r3.txt", sidebar)),
+        ("u4", "https://www.theregister.com/d", write("r4.txt", "a real distinct body")),
+        # Same text on another domain is a different group (syndication is dedupe's job).
+        ("u5", "https://other.com/x", write("o1.txt", sidebar)),
+        # One article reached via two initial URLs shares a text_path: not a duplicate.
+        ("u6", "https://example.com/p", write("e1.txt", "body")),
+        ("u7", "https://example.com/p", str(tmp_path / "e1.txt")),
+    ]
+    groups = _identical_text_groups(successes)
+    assert len(groups) == 1
+    g = groups[0]
+    assert g["domain"] == "www.theregister.com"
+    assert sorted(g["urls"]) == [
+        "https://www.theregister.com/a",
+        "https://www.theregister.com/b",
+        "https://www.theregister.com/c",
+    ]
+    assert g["preview"].startswith("TOP STORIES")
+
+
+def test_identical_text_groups_needs_three_urls(tmp_path):
+    from lib.steps.download import _identical_text_groups
+
+    for n in ("a", "b"):
+        (tmp_path / f"{n}.txt").write_text("same")
+    successes = [
+        ("u1", "https://s.com/a", str(tmp_path / "a.txt")),
+        ("u2", "https://s.com/b", str(tmp_path / "b.txt")),
+    ]
+    assert _identical_text_groups(successes) == []

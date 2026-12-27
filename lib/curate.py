@@ -46,23 +46,45 @@ def latest_session(db_path: str) -> str | None:
         ).fetchone()[0]
 
 
-def fetch_page(db_path: str, since: str, page: int, per_page: int = PER_PAGE) -> dict:
-    """One page of in-window rows, plus paging and selected counts."""
+# Default curate-page floor: unselected stories rated at or below this are hidden.
+DEFAULT_MIN_RATING = 1.0
+
+# Rows kept under a min_rating floor. Selected and hand-added rows always show
+# (a hidden selected row would still reach the edition unseen), as do unrated ones.
+_VISIBLE = "(rating > ? OR rating IS NULL OR selected = 1 OR manual = 1)"
+
+
+def fetch_page(db_path: str, since: str, page: int, per_page: int = PER_PAGE,
+               min_rating: float | None = None) -> dict:
+    """One page of in-window rows, plus paging and selected counts.
+
+    With min_rating, unselected rows rated at or below it are left out;
+    `hidden` counts them. None shows every row.
+    """
+    where, args = _WHERE, (since,)
     with sqlite3.connect(db_path) as conn:
+        hidden = 0
+        if min_rating is not None:
+            where, args = f"{_WHERE} AND {_VISIBLE}", (since, min_rating)
+            hidden = conn.execute(
+                f"SELECT COUNT(*) FROM published_articles "
+                f"WHERE {_WHERE} AND NOT {_VISIBLE}", args
+            ).fetchone()[0]
         total, selected = conn.execute(
             f"SELECT COUNT(*), COALESCE(SUM(selected), 0) "
-            f"FROM published_articles WHERE {_WHERE}", (since,)
+            f"FROM published_articles WHERE {where}", args
         ).fetchone()
         pages = max(1, -(-total // per_page))
         page = min(max(1, page), pages)
         rows = conn.execute(
-            f"SELECT {', '.join(_COLS)} FROM published_articles WHERE {_WHERE} "
+            f"SELECT {', '.join(_COLS)} FROM published_articles WHERE {where} "
             f"ORDER BY {_ORDER} LIMIT ? OFFSET ?",
-            (since, per_page, (page - 1) * per_page),
+            (*args, per_page, (page - 1) * per_page),
         ).fetchall()
     return {
         "rows": [dict(zip(_COLS, r)) for r in rows],
         "page": page, "pages": pages, "total": total, "selected": selected,
+        "hidden": hidden, "min_rating": min_rating,
     }
 
 
@@ -383,7 +405,10 @@ def render_page(result: dict, since: str) -> str:
     bar = (
         f'<div class="bar"><button id="add">+ Add story</button> '
         f'<span id="nsel">{result["selected"]}</span> selected of '
-        f'<span id="ntotal">{result["total"]}</span> &mdash; since {esc(since)} &mdash; page {page}/{pages}'
+        f'<span id="ntotal">{result["total"]}</span>'
+        + (f' &mdash; {result["hidden"]} rated &le; {result["min_rating"]:g} hidden (--all to show)'
+           if result.get("hidden") else "")
+        + f' &mdash; since {esc(since)} &mdash; page {page}/{pages}'
         f'<br>{" ".join(nav)}</div>'
     )
     bottom_nav = f'<div class="bar">{" ".join(nav)}</div>' if nav else ""

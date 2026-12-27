@@ -42,18 +42,18 @@ from lib.utilities import strip_tracking_params
 
 MERGE_BATCHES = "edition-merge-batches"
 MERGE_RESULTS = "edition-merge-results"
-MERGE_CLUSTERS_WARN = (12, 30)  # outside this range → warning (target ~15–25)
+MERGE_CLUSTERS_WARN = (6, 18)   # outside this range → warning (target ~8–14, house-style §1)
 MERGE_OTHER_WARN = 3            # more "Other" stories than this → warning
 SECTIONS_BATCHES = "edition-sections-batches"
 SECTIONS_RESULTS = "edition-sections-results"
 EDIT_BATCHES = "edition-edit-batches"
 EDIT_RESULTS = "edition-edit-results"
 SUBTITLE_ALTS = 5
-MAX_KICKER_WORDS = 7
-# Item summary (the headline): aim <= 20 words, hard cap 25 — same cap as the pipeline's
-# write_section headlines. Over the cap fails check_batch so the agent rewrites it.
-TARGET_SUMMARY_WORDS = 20
-MAX_SUMMARY_WORDS = 25
+MAX_KICKER_WORDS = 10  # gold-headlines: 1–7, up to 10 for a ventriloquism/deadpan line
+# Item summary (the headline): house-style §2 says 15–25 words, hard cap 30.
+# Over the cap fails check_batch so the agent rewrites it.
+TARGET_SUMMARY_WORDS = 25
+MAX_SUMMARY_WORDS = 30
 FOOTER = "Follow the latest AI headlines via druce.ai on Bluesky"
 SEPARATOR = "---"  # markdown horizontal rule (content break)
 
@@ -153,7 +153,7 @@ def _check_items(items: list, batch: dict) -> tuple[list[str], list[str]]:
         sw = len(it.summary.split())
         if sw > MAX_SUMMARY_WORDS:
             errors.append(f"id {it.id}: summary over {MAX_SUMMARY_WORDS} words ({sw}); "
-                          "cut to one fact, drop the second clause")
+                          "cut a clause, not the specific")
         elif sw > TARGET_SUMMARY_WORDS:
             warnings.append(f"id {it.id}: summary over {TARGET_SUMMARY_WORDS} words ({sw})")
         words = len(it.kicker.split())
@@ -209,7 +209,7 @@ def validate_merge(result: dict, batch: dict) -> tuple[list[str], list[str]]:
     clusters = {a.cat.strip() for a in merge.assignments if a.cat.strip()}
     lo, hi = MERGE_CLUSTERS_WARN
     if not lo <= len(clusters) <= hi and len(known) > lo:
-        warnings.append(f"{len(clusters)} clusters (target ~15–25)")
+        warnings.append(f"{len(clusters)} clusters (target ~8–14)")
     other = sum(1 for a in merge.assignments if a.cat.strip().lower() == "other")
     if other > MERGE_OTHER_WARN:
         warnings.append(f"{other} stories left in Other")

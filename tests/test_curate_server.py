@@ -208,3 +208,21 @@ def test_huge_id_400(tmp_db):
     init_db(tmp_db)
     with _server(tmp_db) as base:
         assert _post(base, "/delete", {"id": 99999999999999999999}).status_code == 400
+
+
+def test_low_rated_hidden_by_default_and_shown_with_show_all(tmp_db):
+    _insert(tmp_db, "https://a.com/hi", selected=0, short_summary="High rated story")
+    _insert(tmp_db, "https://a.com/lo", selected=0, short_summary="Low rated story")
+    with sqlite3.connect(tmp_db) as conn:
+        conn.execute("UPDATE published_articles SET rating = 5 WHERE url LIKE '%hi'")
+        conn.execute("UPDATE published_articles SET rating = 0.5 WHERE url LIKE '%lo'")
+    with _server(tmp_db) as base:
+        page = httpx.get(f"{base}/").text
+        assert "High rated story" in page and "Low rated story" not in page
+        assert "1 rated &le; 1 hidden" in page
+    server = start_server(tmp_db, 0, SINCE, show_all=True)
+    try:
+        page = httpx.get(f"http://127.0.0.1:{server.server_address[1]}/").text
+        assert "Low rated story" in page
+    finally:
+        server.shutdown()

@@ -154,7 +154,7 @@ rewrites go to `headlines.txt`, not into the HTML.
 | Prompt | Purpose |
 |---|---|
 | `bsky_reorder` | Clusters posts into topical groups and orders them by a 13-factor news-importance rubric (the groups are flattened at render time — no section headers in the digest) |
-| `bsky_headlines` | Generates one witty, pun-forward 1–7 word rewrite per headline (a separate `headlines.txt` artifact, not injected into the digest) |
+| `bsky_headlines` | Generates one kicker-style rewrite per headline, voice and calibration loaded from `docs/style/` (style-guide.md + gold-headlines.md) (a separate `headlines.txt` artifact, not injected into the digest) |
 
 ## Limitations / Out of Scope
 

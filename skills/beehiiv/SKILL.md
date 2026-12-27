@@ -71,7 +71,7 @@ pbcopy < out/edition-<stamp>.html                                               
 - Each `## Section` becomes **`<h1>`**, which `buildDoc` turns into a beehiiv **Heading 1**
   node (`{type:'heading', attrs:{level:1}}`).
 - **One content break (`<hr />` → `horizontalRule`) goes between sections**: before every
-  heading except the first. The converter ignores the md's own divider lines (`---`, `———`, …) and strips `*…*` from asides, so a missing or
+  heading except the first, plus one above the footer. The converter ignores the md's own divider lines (`---`, `———`, …) and strips `*…*` from asides, so a missing or
   extra divider in the hand-edited md never produces a doubled or absent break. There is NO
   break between items inside a section.
 - The `# Title` line is dropped (the title comes from the API, step 1). The edition's editor

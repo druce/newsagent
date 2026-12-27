@@ -80,6 +80,30 @@ If an agent dies on a safety cutoff (a `[cyber]` flag, or a biosecurity cutoff),
 re-dispatch that batch on Opus with "policy-level wording only, no technical detail"
 added to the prompt.
 
+## Step 0: sync published_at with what was actually sent (always)
+
+`published_at` is stamped when an edition renders, but the editor cuts stories in beehiiv
+and adds others before sending. Reconcile it with the issues beehiiv actually sent, so
+`--prepare` (which skips stories an earlier edition ran) and the next pipeline's
+`crossdedupe` see the truth. Read-only in beehiiv; needs the Chrome extension.
+
+Follow `skills/sync-sent/SKILL.md` steps 1–3 with the `edition` argument (dump with
+`ck.startSent(7)`, no 36h check), then come back here; skip its preview and report.
+It runs:
+
+```bash
+.venv/bin/python -m lib.steps.edition --sync-sent --yes --sent-dump <file>
+```
+
+For each sent issue it prints the matched edition and how many rows it cleared (rendered,
+cut before sending), stamped (sent, not stamped) and added (in the issue, not in
+`published_articles`: stories added in beehiiv, inserted as hand-added `manual=1` rows),
+and sets each sent story's `final_headline`/`final_order` (used by `bsky_share_v3`).
+Re-running is a no-op. Report the counts in one line and continue.
+
+If Chrome or the beehiiv login isn't available, tell the user the sync was skipped (stamps
+may count stories that were cut before sending) and continue with step 1.
+
 ## Step 1: build the edition session
 
 ```bash
@@ -256,10 +280,11 @@ the md is complete, and `/newsagent:finalize edition` imports it later. Add to t
 
 ## Maintenance
 
-`.venv/bin/python -m lib.steps.edition --rebuild-published [--days 14] [--yes]` rebuilds
-`published_at` from the `out/edition-*.md` files (dry run unless `--yes`): stories that ran
-in an edition get that edition's time, and stories `send` stamped that no edition carried
-are cleared. It is the one-time history correction for "published = ran in an edition".
+`--sync-sent [--sent-dump PATH] [--yes]` is step 0 on its own (dry run unless `--yes`;
+default dump: the newest `~/Downloads/beehiiv-sent-*.json`). An issue is matched to the
+edition stamp, within 3 days before it was sent, that shares the most links with it (at
+least half). A story an earlier edition ran keeps that older stamp. An issue that matches no
+edition clears nothing, and its new stamps use the send time.
 
 The old merge-based path is still available for one release as `--legacy-prepare`,
 `--legacy-apply-merge`, `--legacy-prepare-sections`, `--legacy-apply-sections` and

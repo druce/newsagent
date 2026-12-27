@@ -29,11 +29,18 @@ class ClusterToConsolidate(BaseModel):
 
 class ConsolidateClusterNamesInput(BaseModel):
     clusters: List[ClusterToConsolidate]
+    # Standing section names from config.yaml `section_seeds` (lib/appconfig.py).
+    section_seeds: List[str] = []
 
     @computed_field
     @property
     def clusters_json(self) -> str:
         return json.dumps([c.model_dump() for c in self.clusters], indent=2)
+
+    @computed_field
+    @property
+    def section_seeds_text(self) -> str:
+        return "\n".join(f"- {s}" for s in self.section_seeds) or "(none)"
 
 
 class ClusterMapping(BaseModel):
@@ -74,10 +81,31 @@ Guidelines:
   -> one final name).
 - Do not list "Other" in `final_names`; it is reserved as a sink in `mapping`.
 
+Section seeds:
+You will also receive SECTION SEEDS, the newsletter's standing sections.
+- Start from them. When a theme fits a seed, use the seed's name exactly as
+  written (the 4-8 word guideline does not apply to seeds), so sections stay
+  stable from day to day.
+- They are a menu, not a checklist. Use a seed only if at least one input
+  cluster maps to it. A theme no seed covers (often the day's big one-off
+  story) gets its own new name.
+- After this initial grouping, merge or split as appropriate to keep
+  sections reasonably sized and editorially coherent. A seed is a starting
+  point, not a fixed bucket. For example, Nvidia may get its own section on a
+  day its story dominates, while on another day one or two Nvidia stories sit
+  in a chips section; China may be its own section one day and fall under law,
+  politics and regulation the next; AI safety may be its own section or fall
+  under regulation.
+- Sections are ordered later (by editorial weight, with the seed list as
+  a guideline), so the order of `final_names` does not matter.
+
 Return ONLY a JSON object matching the provided schema. `mapping` MUST contain
 exactly one entry per input `cluster_id`."""
 
 _USER = """\
+SECTION SEEDS:
+{section_seeds_text}
+
 Candidate clusters (JSON):
 {clusters_json}
 

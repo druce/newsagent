@@ -22,6 +22,8 @@ import click
 from pydantic import ValidationError
 
 import lib.prompts  # noqa: F401 — register all prompts
+from lib.appconfig import load_app_config
+from lib.prompts._section_order import section_order_text
 from lib.critic import critic_optimizer_loop
 from lib.llm import call_prompt, get_prompt
 from lib.prompts._dispatch_schemas import RewriteResult
@@ -43,10 +45,21 @@ def _initial_draft(state: NewsletterAgentState) -> str:
     return "\n\n".join(s.get("section_markdown", "") for s in sections)
 
 
+def _section_order() -> list[str]:
+    """Guideline section order: config.yaml section_seeds (empty when absent)."""
+    return list(load_app_config().section_seeds)
+
+
+def _fill_order(template: str, order_text: str) -> str:
+    """Fill {section_order_text} now; agents substitute the remaining placeholders."""
+    return template.replace("{section_order_text}", order_text)
+
+
 def _prepare_batch(session_id: str, draft: str, max_edits: int) -> Path:
     crit_cfg = get_prompt("critique_newsletter")
     imp_cfg = get_prompt("improve_newsletter")
     title_cfg = get_prompt("generate_newsletter_title")
+    order = section_order_text(_section_order())
 
     runs_dir = Path("runs") / session_id
     batches_dir = runs_dir / _BATCHES_SUBDIR
@@ -61,9 +74,9 @@ def _prepare_batch(session_id: str, draft: str, max_edits: int) -> Path:
         "max_edits": max_edits,
         "accept_threshold": 8.0,
         "critique_system_prompt": crit_cfg.system_prompt,
-        "critique_user_prompt": crit_cfg.user_prompt,
+        "critique_user_prompt": _fill_order(crit_cfg.user_prompt, order),
         "improve_system_prompt": imp_cfg.system_prompt,
-        "improve_user_prompt": imp_cfg.user_prompt,
+        "improve_user_prompt": _fill_order(imp_cfg.user_prompt, order),
         "title_system_prompt": title_cfg.system_prompt,
         "title_user_prompt": title_cfg.user_prompt,
         "output_schema": RewriteResult.model_json_schema(),
@@ -275,12 +288,15 @@ def cli(
     state.start_step("rewrite")
     state.save_checkpoint("rewrite")
     draft = _initial_draft(state)
+    order = _section_order()
     transcript = critic_optimizer_loop(
         initial_draft=draft,
         critique_prompt_name="critique_newsletter",
         improve_prompt_name="improve_newsletter",
-        critique_input_builder=lambda d: {"newsletter_markdown": d},
-        improve_input_builder=lambda d, c: {"newsletter_markdown": d, "critique": c},
+        critique_input_builder=lambda d: {"newsletter_markdown": d,
+                                          "section_order": order},
+        improve_input_builder=lambda d, c: {"newsletter_markdown": d, "critique": c,
+                                            "section_order": order},
         draft_field="newsletter_markdown",
         max_edits=max_edits,
         engine=engine,

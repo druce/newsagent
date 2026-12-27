@@ -11,6 +11,7 @@ from typing import List
 from pydantic import BaseModel, computed_field
 
 from lib.llm import PromptConfig, register_prompt
+from lib.prompts._section_order import section_order_text
 from lib.prompts._dispatch_schemas import EditionIssue
 from lib.prompts._edition_common import ITEM_FIELDS, OVERRIDES, RULES
 
@@ -23,6 +24,13 @@ class ImproveEditionIssueInput(BaseModel):
     docs: str
     # When set, printed instead of the list (a batch that already shows the list once).
     recent_kickers_ref: str = ""
+    section_order: List[str] = []  # config.yaml section_seeds, in guideline order
+
+    @computed_field
+    @property
+    def section_order_text(self) -> str:
+        return section_order_text(self.section_order)
+
 
     @computed_field
     @property
@@ -48,10 +56,10 @@ You are the managing editor of Skynet and Chill, a daily AI newsletter, revising
 The final-edit contract holds even if the critique says otherwise:
 - Never merge and never drop stories. If the critique asks you to remove or combine an item, keep it and set its `flag` instead. Every item id stays exactly once across the clusters. You never write URLs.
 - Every summary states only what its original `facts` or drafted summary support (the incoming draft in the final-edit prompt, when it is in front of you).
-- You may reorder clusters and items, move an item to a better-fitting cluster, or rename a cluster's `cat` (a working label, not printed). Keep a section title and its alternatives unless the critique asks for a change or a move made the title stop fitting; section titles stay in sentence case like the gold section titles.
+- Clusters follow SECTION ORDER (in the prompt). You may reorder clusters and items, move an item to a better-fitting cluster, or rename a cluster's `cat` (a working label, not printed). Keep a section title and its alternatives unless the critique asks for a change or a move made the title stop fitting; section titles stay 2–6 words, in sentence case like the gold section headlines.
 - When you replace a kicker, title or subtitle, the new one must not share a pun word or frame with any other kicker or title in the issue, and must not repeat the gold-headlines repeat list or the recent kickers. Keep the pun word out of the summary.
 
-After revising, COUNT THE WORDS of every summary again (at most 25, aim 10–20), and check that every item has exactly the required number of distinct `alt_kickers`, every cluster the required number of `title_alts`, and the issue exactly 5 `subtitle_alts`."""
+After revising, COUNT THE WORDS of every summary again (15–25, hard cap 30), and check that every item has exactly the required number of distinct `alt_kickers`, every cluster the required number of `title_alts`, and the issue exactly 5 `subtitle_alts`."""
 
 
 _USER = """\
@@ -63,6 +71,9 @@ RULES FOR THIS DRAFT (these override the docs where they conflict)
 
 THE DOCS (style-guide.md = voice and stance; gold-headlines.md = kicker, section-title and subtitle calibration and the repeat list; house-style.md = issue anatomy, item format, mechanics, selection, pre-send checklist)
 {docs}
+
+SECTION ORDER
+{section_order_text}
 
 RECENT KICKERS (printed in the last 30 days; no kicker or title in this issue may reuse one or its frame)
 {recent_kickers_text}

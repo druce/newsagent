@@ -45,6 +45,7 @@ from lib.prompts.assign_noise_batch import (
     ReassignToClustersInput,
     ReassignToClustersOutput,
 )
+from lib.appconfig import load_app_config
 from lib.prompts.consolidate_cluster_names import (
     ConsolidateClusterNamesInput,
     ConsolidateClusterNamesOutput,
@@ -236,9 +237,15 @@ def _build_consolidate_clusters(
     return out
 
 
-def _render_consolidate_prompts(clusters: list[dict]):
+def _section_seeds() -> list[str]:
+    """Standing section names from config.yaml (empty when absent)."""
+    return list(load_app_config().section_seeds)
+
+
+def _render_consolidate_prompts(clusters: list[dict], section_seeds: list[str]):
     cfg = get_prompt("consolidate_cluster_names")
-    validated = ConsolidateClusterNamesInput.model_validate({"clusters": clusters})
+    validated = ConsolidateClusterNamesInput.model_validate(
+        {"clusters": clusters, "section_seeds": section_seeds})
     return cfg.system_prompt, cfg.user_prompt.format(**validated.model_dump())
 
 
@@ -263,12 +270,14 @@ def _prepare_consolidate_batch(
     if not clusters:
         return None
     batches_dir = _wipe_batches_dir(runs_dir, _CONSOLIDATE_BATCHES_SUBDIR)
-    system, user = _render_consolidate_prompts(clusters)
+    seeds = _section_seeds()
+    system, user = _render_consolidate_prompts(clusters, seeds)
     payload = {
         "batch_id": 0,
         "session_id": session_id,
         "ids": [c["cluster_id"] for c in clusters],
         "clusters": clusters,
+        "section_seeds": seeds,
         "system_prompt": system,
         "user_prompt": user,
         "output_schema": ConsolidateClusterNamesOutput.model_json_schema(),
@@ -615,7 +624,9 @@ def _classic_run(
     if consolidate_input:
         try:
             cresult = call_prompt(
-                "consolidate_cluster_names", {"clusters": consolidate_input}, engine=engine,
+                "consolidate_cluster_names",
+                {"clusters": consolidate_input, "section_seeds": _section_seeds()},
+                engine=engine,
             )
             for n in cresult.final_names:
                 if n not in final_names:

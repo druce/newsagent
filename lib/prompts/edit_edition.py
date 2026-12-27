@@ -15,6 +15,7 @@ from typing import Any, Dict, List
 from pydantic import BaseModel, computed_field
 
 from lib.llm import PromptConfig, register_prompt
+from lib.prompts._section_order import section_order_text
 from lib.prompts._dispatch_schemas import EditionIssue
 from lib.prompts._edition_common import ITEM_FIELDS, OVERRIDES, RULES
 
@@ -25,6 +26,13 @@ class EditEditionInput(BaseModel):
     recent_kickers: List[str]
     docs: str
     duplicates: List[Dict[str, Any]] = []  # [{"ids": [a, b], "reason": "cosine 0.83"}]
+    section_order: List[str] = []  # config.yaml section_seeds, in guideline order
+
+    @computed_field
+    @property
+    def section_order_text(self) -> str:
+        return section_order_text(self.section_order)
+
 
     @computed_field
     @property
@@ -67,19 +75,21 @@ RULES FOR THIS DRAFT (these override the docs where they conflict)
 THE DOCS (style-guide.md = voice and stance; gold-headlines.md = kicker calibration and the repeat list; house-style.md = issue anatomy, item format, mechanics, selection, pre-send checklist)
 {docs}
 
+SECTION ORDER
+{section_order_text}
+
 KICKERS USED IN THE LAST 30 DAYS (do not reuse these, or their frames)
 {recent_kickers_text}
 
 THE FINAL EDIT — do these in order, as separate passes over the whole issue:
 
 1. Shape the issue (house-style §1).
-   - Pick the lead: the day's dominant story by editorial weight, not by input order. Put that cluster first, with 3–10 items.
-   - Order the rest: markets/compute, policy, security, labor in the middle; culture, oddities and light items at the tail.
+   - Order the clusters by SECTION ORDER above. The lead is the day's dominant story by editorial weight, not by input order, with 3–10 items; oddities and light items go at the tail with culture.
    - You may move an item to a better-fitting cluster, split a cluster, merge clusters, or rename a cluster (`cat` is a working label, not printed). Single-item clusters should be moved to a relevant cluster or the final catchall cluster. Never drop items or merge multiple items into a single item.
 
 2. Copy edit every item.
-   - Simplify every `summary`: it is the headline, so make it as simple as possible. One plain sentence, who did what plus the single most striking specific, 10–20 words, hard cap 25. COUNT THE WORDS and cut any over 20: drop backstory, second facts, "who previously…" modifiers, lists and secondary names; avoid semicolons. When in doubt, cut a clause, not the specific.
-   - Check `summary` against §2 and §3: actor first, present tense, no terminal period. Use AI, US/UK/UN, `$40 billion`, `%`, model and company names as the vendor writes them, American spelling, straight quotes, and no em dashes.
+   - Simplify every `summary`: it is the headline, so make it as simple as possible. One plain sentence, 15–25 words, hard cap 30. COUNT THE WORDS of every summary and cut any over 30. One main fact: who did what, plus the single most striking specific; drop backstory, "who previously…" modifiers, lists and secondary names. A semicolon may join one closely related second fact, within the cap; never a second sentence. When in doubt, cut a clause, not the specific.
+   - Check `summary` against §2 and §3: actor first, present tense for current actions and statements, past for completed events, no terminal period. Use AI, US/UK/UN, `$40 billion`, `%`, one through nine spelled out, AP dates, no serial comma, hyphen in ranges, model and company names as the vendor writes them, American spelling, straight quotes, and no em dashes.
    - Fix grammar, typos and names (§6 items 2, 5 and 6).
    - Check each `source` against the §2 label table.
    - Each item carries `facts` (the original one-line summary) as ground truth. Your summary may not state anything that is not in `facts` or the drafted summary.
@@ -91,9 +101,9 @@ THE FINAL EDIT — do these in order, as separate passes over the whole issue:
    - Keep the pun word out of the summary.
    - Make sure every item still has exactly the required number of distinct `alt_kickers` that mix the techniques.
 
-4. Title every cluster (house-style §1; calibrate on the gold section titles; voice per style-guide.md).
+4. Title every cluster (house-style §1; calibrate on the gold section headlines; voice per style-guide.md).
    - A cluster may arrive with a `title` and `title_alts` from the section writer. Keep them as the starting point: refine the title only when the change is clearly better (it clashes with a kicker or another title, repeats a listed frame, or no longer fits after you moved items), and keep exactly {kicker_count} `title_alts`. A cluster that arrives without a title, or that you split, merged or rebuilt, gets a new one.
-   - Each cluster's printed `title` is 1–7 words, a pun, title/pop-culture swap, idiom twist or deadpan that captures the cluster as a whole, not just its first item. Use sentence case like the gold section titles: capitalize only the first word and proper nouns, except where a referenced title's own capitalization is the joke.
+   - Each cluster's printed `title` is 2–6 words with no terminal punctuation (a question keeps its ?), a pun, title/pop-culture swap, idiom twist or deadpan that captures the cluster as a whole, not just its first item. Use sentence case like the gold section headlines ("Gray market gold rush", "Bots and piece"): capitalize only the first word and proper nouns, except where a referenced title's own capitalization is the joke.
    - The title must not reuse the pun word, reference or frame of any kicker in its cluster (especially the first one). No two titles in the issue may share a frame. Nothing may repeat the gold-headlines repeat list or the recent-kickers list.
    - Provide exactly {kicker_count} more in `title_alts`, mixing the techniques, differing in joke and not just wording.
 

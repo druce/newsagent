@@ -98,20 +98,20 @@ def test_validate_section_missing_extra_and_alt_count():
 
 def test_validate_section_duplicate_and_long_kicker_warning():
     errors, warnings = validate_section(
-        {**T, "cat": "A", "items": [_item(1), _item(1), _item(2, kicker="one two three four five six seven eight")]},
+        {**T, "cat": "A", "items": [_item(1), _item(1), _item(2, kicker="one two three four five six seven eight nine ten eleven")]},
         SECTION_BATCH)
     assert any("duplicate" in e for e in errors)
-    assert any("7 words" in w for w in warnings)
+    assert any("10 words" in w for w in warnings)
 
 
 def test_validate_section_summary_length():
-    long = " ".join(["word"] * 26)
-    mid = " ".join(["word"] * 21)
+    long = " ".join(["word"] * 31)
+    mid = " ".join(["word"] * 26)
     errors, warnings = validate_section(
         {**T, "cat": "A", "items": [_item(1, summary=long), _item(2, summary=mid)]}, SECTION_BATCH)
-    assert any("id 1" in e and "summary over 25 words (26)" in e for e in errors)
+    assert any("id 1" in e and "summary over 30 words (31)" in e for e in errors)
     assert not any("id 2" in e for e in errors)
-    assert any("id 2" in w and "summary over 20 words (21)" in w for w in warnings)
+    assert any("id 2" in w and "summary over 25 words (26)" in w for w in warnings)
 
 
 def test_validate_issue_flattens_clusters():

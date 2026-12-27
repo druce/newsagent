@@ -17,3 +17,40 @@ blocked_domains:
   - marketbeat.com         # stock-promo content farm via Yahoo Finance feed (213 entries, 14 published, Aug 2026)
   - trefis.com             # stock-valuation content farm via Yahoo Finance feed (32 entries, 3 published, Aug 2026)
   - stacksocial.com        # deal listings via the StackSocial RSS feed in Feedly (16 entries, 0 published, Aug 2026)
+
+# Standing newsletter sections, in their guideline order. Used twice, by the
+# daily pipeline and /newsagent:edition alike:
+# - select's consolidate round takes them as a preferred section vocabulary.
+#   A menu, not a checklist: a seed is used only when today's stories fit it,
+#   and seeds are merged or split to keep sections reasonably sized and
+#   coherent (e.g. Nvidia is its own section on a big Nvidia day, otherwise
+#   under Chips).
+# - the rewrite / edition issue-editing prompts order sections by editorial
+#   weight and newsworthiness first, then by this list as a guideline,
+#   inserting and reordering to keep related stories together, with culture
+#   and lighter items at the end.
+section_seeds:
+  - Cybersecurity and Hacks
+  - AI Safety and Risk
+  - Law, Politics and Regulation
+  - China
+  - Chips
+  - Nvidia
+  - Anthropic
+  - OpenAI
+  - Microsoft
+  - Google
+  - Data Centers and Power
+  - Markets, Funding and the AI Bubble
+  - Deepfakes, Scams and Fraud
+  - New Models and Research
+  - Agents
+  - AI Coding
+  - Enterprise Products and Adoption
+  - Jobs and the Labor Market
+  - Consumer Products
+  - Robots, Robotaxis and Drones
+  - Science
+  - Health and Medicine
+  - Education
+  - Culture, Media and Social Trends

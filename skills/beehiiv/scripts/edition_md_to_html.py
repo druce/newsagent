@@ -12,7 +12,8 @@ Mapping:
                                                     lines are ignored so breaks never double)
   `![](../download/...)`     -> <p><img src='file:///abs/download/...'></p>
   `[text](url) - _Source_`   -> <p><a href='url'>text</a> - <em>Source</em></p>
-  `Follow the latest ...`    -> footer paragraph linking the Bluesky profile
+  `Follow the latest ...`    -> <hr /> then the footer paragraph linking the Bluesky
+                                profile (house style: a content break above the footer)
   `- Label: text` bullets     -> <ul><li>…</li></ul>  (editor notes from newsagent:edition:
                                 alt kickers/titles/subtitles, flags, duplicates, missing
                                 images; consecutive bullets form one list)
@@ -81,6 +82,7 @@ def convert(md: str, root: str) -> tuple[str, dict]:
             n["items"] += 1; n["links"] += 1
             continue
         if line.startswith("Follow the latest"):
+            out.append("<hr />"); n["hrs"] += 1
             out.append(BSKY_FOOTER); n["links"] += 1
             continue
         if line.startswith("["):

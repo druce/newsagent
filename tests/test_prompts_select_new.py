@@ -83,3 +83,24 @@ def test_consolidate_cluster_names_output_shape():
     )
     assert out.final_names == ["Chip Race"]
     assert out.mapping[-1].final_name == "Other"
+
+
+def test_consolidate_renders_section_seeds():
+    inp = ConsolidateClusterNamesInput(
+        clusters=[ClusterToConsolidate(cluster_id="hdbscan-0", name="X", sample_headlines=["a"])],
+        section_seeds=["Nvidia", "China", "AI Safety and Risk"],
+    )
+    cfg = get_prompt("consolidate_cluster_names")
+    rendered = cfg.user_prompt.format(**inp.model_dump())
+    assert "- Nvidia\n- China\n- AI Safety and Risk" in rendered
+    # The merge/split guidance and the no-order rule are in the system prompt.
+    assert "merge or split" in cfg.system_prompt
+    assert "editorial weight" in cfg.system_prompt
+
+
+def test_consolidate_without_seeds_says_none():
+    inp = ConsolidateClusterNamesInput(
+        clusters=[ClusterToConsolidate(cluster_id="hdbscan-0", name="X", sample_headlines=["a"])],
+    )
+    rendered = get_prompt("consolidate_cluster_names").user_prompt.format(**inp.model_dump())
+    assert "(none)" in rendered

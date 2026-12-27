@@ -32,11 +32,13 @@ from lib.steplog import step_log
 
 _DEFAULT_BATCH = 10
 _MAX_TEXT_CHARS = 8_000
-# Per-batch char budget. The subagent Read tool caps at ~25K tokens; at the
-# rough 4-chars/token ratio we leave headroom under 80K chars so each batch
-# JSON fits in one Read call. Combined with _MAX_TEXT_CHARS, one outsized
-# article can never single-handedly bust the budget.
-_MAX_BATCH_CHARS = 80_000
+# Per-batch char budget (article text + titles). The subagent Read tool caps
+# at ~25K tokens; a user_prompt over ~60K chars can't be Read whole, and the
+# subagent then silently summarizes from titles (seen 2026-12-16 with 60K/62K
+# batches under the old 80K budget). 50K keeps the rendered prompt (text plus
+# template/JSON overhead) safely under that. Combined with _MAX_TEXT_CHARS,
+# one outsized article can never single-handedly bust the budget.
+_MAX_BATCH_CHARS = 50_000
 _BATCHES_SUBDIR = "summarize-batches"
 _RESULTS_SUBDIR = "summarize-results"
 

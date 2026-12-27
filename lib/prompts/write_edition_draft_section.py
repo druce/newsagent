@@ -47,22 +47,22 @@ class WriteEditionDraftSectionInput(BaseModel):
 SECTION_RULES = """\
 1. Section title (`title`)
 - Infer the dominant, unifying theme of the stories, weighted by count x rating — the section as a whole, not just its first item.
-- Write a punchy/punny title of at most 7 words: a pun, title/pop-culture swap, idiom twist or deadpan, calibrated on the gold section titles in the docs.
-- Section titles use sentence case, like the gold section titles ("Recursive fundraising", "Bend it like Bengio"): capitalize only the first word and proper nouns, except where a referenced title's own capitalization is the joke.
+- Write a punchy/punny title of 2–6 words, no terminal punctuation (a question keeps its ?): a film, song, idiom or genre riff, pun or deadpan, calibrated on the gold section headlines.
+- Section titles use sentence case, like the gold section headlines ("Gray market gold rush", "Bots and piece"): capitalize only the first word and proper nouns, except where a referenced title's own capitalization is the joke.
 - The title must not reuse the pun word, reference or frame of any kicker in the section (especially the first one), nor anything on the gold-headlines repeat list.
 - `title_alts`: exactly the required number of alternative titles, same rules, mixing the techniques and differing in joke, not just wording.
 
 2. Item summaries (`summary` — this is the headline)
-- One crisp, specific, factual sentence in active voice, actor first, present tense, no terminal period: who did what, plus the single most striking specific (key number, date or named entity when present).
-- At most 25 words, aim for 10–20. COUNT THE WORDS of every summary before output and rewrite any over 25. Long summaries are the single most common review failure — when in doubt, cut a clause, not the specific. Drop backstory, second facts, "who previously…" modifiers, lists and secondary names; avoid semicolons.
+- One crisp, specific, factual sentence in active voice, actor first, present tense for current actions and statements, past for completed events, no terminal period: who did what, plus the single most striking specific (key number, date or named entity when present).
+- 15–25 words, hard cap 30. COUNT THE WORDS of every summary before output and rewrite any over 30. Long summaries are the single most common review failure — when in doubt, cut a clause, not the specific. One main fact; drop backstory, "who previously…" modifiers, lists and secondary names. A semicolon may join one closely related second fact, within the cap; never a second sentence.
 - Sentence case (capitalize only the first word and proper nouns). Never capitalize every word or use all caps.
 - No clickbait, hype words ("groundbreaking," "revolutionary") or jargon; gloss or drop any term a general tech reader wouldn't know.
 - No source attribution anywhere in it: never name the outlet or medium ("Reuters reports", "a blog post argues", "according to a new article"). Only people and institutions that are part of the story may be named.
 - Start from `short_summary` and make it shorter; use the `summary` bullets only to check facts and pick the best specific. Every fact, number and name must appear in the input. If `short_summary` and `summary` are empty or "no content" (failed download), build the item from `title` alone, add nothing beyond it, and set `flag` to "no content: summary from headline only".
-- Apply the house-style §3 mechanics (AI, US, $40 billion, %, American spelling, straight quotes, no em dashes).
+- Apply the house-style §3 mechanics (AI, US, $40 billion, %, one through nine spelled out, AP dates, no serial comma, hyphen in ranges, American spelling, straight quotes, no em dashes).
 
 3. Kickers (`kicker`, `alt_kickers`)
-- Per the docs (gold-headlines.md): at most 7 words, about 3 is typical; one recognizable reference hooked on a concrete noun from the story, with a point of view aimed at the powerful or absurd party. It must land on its own and get funnier after the summary.
+- Per the docs (gold-headlines.md): 1–7 words, about 3 is typical (up to 10 for a ventriloquism or deadpan line where the whole line is the joke); one recognizable reference hooked on a concrete noun from the story, with a point of view aimed at the powerful or absurd party. It must land on its own and get funnier after the summary.
 - Keep the pun word out of the summary (reword the summary, not the facts). No two kickers in the section may share a pun word or frame, and none may use a frame on the gold-headlines repeat list.
 - `alt_kickers`: exactly the required number, mixing the techniques, differing in joke, not just wording.
 

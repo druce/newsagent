@@ -152,7 +152,7 @@ executing.
 
 - Alternate source: the edition markdown (`out/latest-edition.md`). Convert it with
   `scripts/edition_md_to_html.py` first: `## Section` → `<h1>` → beehiiv Heading 1 node, and
-  one `<hr />` content break before every heading but the first (the md's divider lines (`---`, `———`, …) are
+  one `<hr />` content break before every heading but the first and one above the footer (the md's divider lines (`---`, `———`, …) are
   ignored). Verify `heads` as well as imgs/hrs/links. The subtitle line goes to the post's
   `web_subtitle` + `email_preview_text` via `setSubtitle()`, not the body. See SKILL.md
   "Alternate source".

@@ -286,3 +286,26 @@ def test_upsert_writes_text_path_and_keeps_manual(tmp_db):
         c.commit()
         assert c.execute("SELECT text_path, manual FROM published_articles WHERE url='u'"
                          ).fetchone() == ("download/a.txt", 1)
+
+
+_FINAL_COLS = {"final_headline", "final_order", "x_status", "x_id", "x_error"}
+
+
+def test_init_db_has_final_and_x_columns(tmp_db):
+    init_db(tmp_db)
+    with sqlite3.connect(tmp_db) as c:
+        assert _FINAL_COLS <= _pa_cols(c)
+
+
+def test_migration_adds_final_and_x_columns(tmp_path):
+    db = str(tmp_path / "x.db")
+    with sqlite3.connect(db) as c:
+        c.execute("CREATE TABLE published_articles (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                  "session_id TEXT NOT NULL, url TEXT NOT NULL, title TEXT, short_summary TEXT, "
+                  "embedding TEXT, published_at TEXT)")
+        c.execute("INSERT INTO published_articles (session_id,url) VALUES ('s','u1')")
+    init_db(db)
+    with sqlite3.connect(db) as c:
+        assert _FINAL_COLS <= _pa_cols(c)
+        assert c.execute("SELECT final_headline, final_order, x_status FROM published_articles"
+                         ).fetchone() == (None, None, "none")

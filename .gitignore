@@ -49,6 +49,7 @@ docs/superpowers/
 # Local artifacts
 *.db.bak*
 /logs/
+/beehiiv-dumps/
 .playwright-mcp/
 .claude/settings.local.json.*
 *.pid

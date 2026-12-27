@@ -65,6 +65,15 @@ state from the cluster step), and writes a single
 `runs/<SID>/select-consolidate-batches/batch-000.json` for
 `consolidate_cluster_names`.
 
+The batch also carries the standing section names from `config.yaml`
+`section_seeds` (in the prompt, and as `section_seeds` in the batch JSON). The
+prompt treats them as a preferred vocabulary: a seed's name is used verbatim
+when a theme fits it, a theme no seed covers gets a new name, and seeds are
+merged or split to keep sections reasonably sized and coherent. The list's
+order is used later, by rewrite and the edition issue edit, as a guideline for
+section order; it doesn't matter here. This applies to the daily pipeline and to `/newsagent:edition`, which
+runs the same select rounds.
+
 Dispatch **one** Opus subagent. Same skeleton as round 1 but writes to
 `runs/<SID>/select-consolidate-results/batch-000.json`. The validator
 handles the `{final_names, mapping}` shape automatically.

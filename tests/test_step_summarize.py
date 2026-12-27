@@ -103,7 +103,7 @@ def test_write_batches_short_circuits_on_char_budget(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     from lib.steps import summarize as summ
 
-    # 10 items at 10K chars each = 100K chars. With _MAX_BATCH_CHARS=80K
+    # 10 items at 10K chars each = 100K chars. With _MAX_BATCH_CHARS=50K
     # the writer should produce >=2 batches even though batch_size=15 allows all in one.
     items = [
         {"id": str(i), "title": f"Article {i}", "text": "x" * 10_000}
@@ -117,6 +117,28 @@ def test_write_batches_short_circuits_on_char_budget(tmp_path, monkeypatch):
         data = json.loads(p.read_text())
         # items_lite no longer carries text; user_prompt is the size signal.
         assert len(data["user_prompt"]) <= summ._MAX_BATCH_CHARS + 12_000
+
+
+def test_full_size_batch_stays_under_subagent_read_cap(tmp_path, monkeypatch):
+    """A default 10-article batch of max-length texts must stay readable.
+
+    Batches whose user_prompt exceeded ~60K chars couldn't be Read whole by the
+    subagent, which then silently summarized from titles (2026-12-16 run hit
+    60K/62K batches). The char budget must split such a batch.
+    """
+    monkeypatch.chdir(tmp_path)
+    from lib.steps import summarize as summ
+
+    items = [
+        {"id": str(i), "title": f"Article {i}", "text": "x" * summ._MAX_TEXT_CHARS}
+        for i in range(10)
+    ]
+    _, paths = summ._write_batches("s_cap", items, batch_size=summ._DEFAULT_BATCH)
+    for p in paths:
+        data = json.loads(p.read_text())
+        assert len(data["user_prompt"]) < 60_000, (
+            f"{p.name}: user_prompt {len(data['user_prompt'])} chars exceeds Read cap"
+        )
 
 
 def test_summarize_writes_report(tmp_db, monkeypatch, tmp_path):

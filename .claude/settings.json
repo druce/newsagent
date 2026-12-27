@@ -1,5 +1,4 @@
 {
-  "model": "opus[1m]",
   "permissions": {
     "allow": [
       "Bash(.venv/bin/pytest *)",
@@ -28,5 +27,9 @@
       "mcp__plugin_playwright_playwright__browser_navigate",
       "mcp__plugin_playwright_playwright__browser_take_screenshot"
     ]
+  },
+  "model": "opus[1m]",
+  "enabledPlugins": {
+    "skill-creator@anthropic-plugin-directory": true
   }
 }

@@ -35,13 +35,19 @@ For every headline in `state.headline_data`:
    - Domain pinned to `playwright` in `sites.scrape_method` → phase 2.
    - All others → phase 1 first.
 
-2. **Phase 0 — Bright Data Web Unlocker (sequential):**
+2. **Phase 0 — Bright Data Web Unlocker (async, concurrency 8):**
    - Used for paywalled or aggressively anti-bot domains (Bloomberg, CNN,
      WSJ, Fast Company, Forbes are seeded by default; flip the flag for
      others via `UPDATE sites SET bright_data_enabled=1 WHERE domain=?`).
    - Requires `BRIGHTDATA_API_KEY` in the environment.
-   - Routes through `brightdata-sdk`'s `SyncBrightDataClient` (one persistent
-     client per invocation; not thread-safe, hence sequential).
+   - Default transport (`BRIGHTDATA_MODE=proxy`): the native proxy endpoint
+     `brd.superproxy.io:44445` with the zone's credentials, which are looked up
+     from the account API (or set `BRIGHTDATA_CUSTOMER_ID` /
+     `BRIGHTDATA_ZONE_PASSWORD`). Adopted 2026-12-05 when the REST `/request`
+     endpoint began returning `403 Access from this IP is not allowed`.
+     `BRIGHTDATA_MODE=api` restores the `brightdata-sdk` client path.
+   - Paywalled sites (Bloomberg, FT) return only their teaser / subscribe
+     page through the unlocker; that is the site's paywall, not a BD failure.
    - On success: save text/html, tag the domain as bright_data-routed in the
      run report. **`sites.scrape_method` is left alone** — BD routing is
      governed by `bright_data_enabled`, not by `scrape_method`.
@@ -59,7 +65,7 @@ For every headline in `state.headline_data`:
    - Extract via trafilatura. Save text, mark domain `sites.scrape_method='playwright'`
      (playwright wins over `http` if any URL in the domain needed it).
 
-5. **Phase 3 — Bright Data fallback (sequential):**
+5. **Phase 3 — Bright Data fallback (async, concurrency 8):**
    - Any URL that failed in phase 1 + 2, plus any phase-0 URL whose initial
      BD attempt failed, gets one more try via Bright Data.
    - Without `BRIGHTDATA_API_KEY` this is a no-op; failures get recorded with

@@ -4,15 +4,25 @@ Ported from ~/projects/OpenAIAgentsSDK/prompts.py:1118 (IMPROVE_NEWSLETTER).
 """
 from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import List
+
+from pydantic import BaseModel, computed_field
 
 from lib.llm import PromptConfig, register_prompt
+from lib.prompts._section_order import section_order_text
 from lib.prompts._critic_schemas import NewsletterDraft
 
 
 class ImproveNewsletterInput(BaseModel):
     newsletter_markdown: str
     critique: str
+    section_order: List[str] = []  # config.yaml section_seeds, in guideline order
+
+    @computed_field
+    @property
+    def section_order_text(self) -> str:
+        return section_order_text(self.section_order)
+
 
 
 _SYSTEM = """\
@@ -54,6 +64,9 @@ Check carefully that all appropriate issues in the critique are addressed."""
 
 _USER = """\
 Improve this newsletter, addressing all appropriate issues in the critique:
+
+**Section order** (order the ## sections by this rule; "Other News" stays last):
+{section_order_text}
 
 **Newsletter Draft:**
 {newsletter_markdown}

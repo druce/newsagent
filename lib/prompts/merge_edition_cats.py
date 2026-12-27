@@ -52,7 +52,7 @@ TASK
    - Merge categories that cover the same topic, across runs.
    - Judge each story on its own: move a story out of "Other", or out of a category where it does not fit, into the cluster it belongs with. A story may also start a new cluster.
    - Keep a distinct sub-story separate when it would read as its own section (e.g. a chip-export probe vs. a CEO succession fight at the same company), unless it has only one or two stories that read naturally with the larger cluster.
-   - Aim for about 15–25 clusters. Single-story clusters are fine. The day's dominant topic may have 3–10 stories; avoid clusters over 12 unless the stories are truly inseparable.
+   - Aim for about 8–14 clusters of 2–7 stories. Avoid single-story clusters: fold a lone story into the cluster it reads best with, or into "Other" if nothing fits. The day's dominant topic may have 3–10 stories; avoid clusters over 12 unless the stories are truly inseparable.
    - Cluster names are short working labels (2–6 words, plain, not jokes); they are not printed. Use "Other" only for stories that fit nowhere, and keep it small.
 2. List likely duplicates: groups of stories that report the same specific news, so that a reader who read one would learn nothing new from the other (e.g. two outlets on the same announcement, or the same event picked by both runs). Follow-ups with new facts, analysis, explainers and reactions are NOT duplicates. Only flag; nothing is dropped. Give a short reason.
 3. Optional notes: anything the editor should know about the grouping (at most 3, one line each).

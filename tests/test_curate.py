@@ -285,3 +285,20 @@ def test_add_story_sets_manual(tmp_db):
     _insert(tmp_db, session_id=IN_SID)
     r = create_article(tmp_db, "https://www.reuters.com/m", "Head", "")
     assert _raw(tmp_db, r["id"], ["manual"]) == (1,)
+
+
+def test_fetch_page_min_rating_hides_low_unselected(tmp_db):
+    """min_rating hides unselected rows at or below it; selected, manual and
+    unrated rows stay visible so nothing in the edition is hidden."""
+    _insert(tmp_db, title="high", rating=4.0)
+    _insert(tmp_db, title="edge", rating=1.0)
+    _insert(tmp_db, title="neg", rating=-2.0)
+    _insert(tmp_db, title="low-selected", rating=0.5, selected=1)
+    _insert(tmp_db, title="low-manual", rating=0.2, manual=1)
+    _insert(tmp_db, title="unrated")
+    r = fetch_page(tmp_db, SINCE, 1, min_rating=1.0)
+    titles = {row["title"] for row in r["rows"]}
+    assert titles == {"high", "low-selected", "low-manual", "unrated"}
+    assert r["total"] == 4 and r["selected"] == 1 and r["hidden"] == 2
+    every = fetch_page(tmp_db, SINCE, 1)
+    assert every["total"] == 6 and every["hidden"] == 0

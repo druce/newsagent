@@ -206,34 +206,10 @@ def test_apply_edit_without_result(tmp_db, env):
     assert res.exit_code == 1 and "no issue result" in res.output
 
 
-def test_rebuild_published_dry_run_by_default(tmp_db, env):
-    rid = _insert(tmp_db, url="https://a.com/1")
-    out = env / "out"
-    out.mkdir()
-    ts = datetime.now() - timedelta(days=1)
-    name = f"edition-{ts:%Y-%m-%d-%H%M%S}.md"
-    (out / name).write_text("# T\n\n[Kicker: fact](https://a.com/1) - _Example_\n"
-                            "[Other](https://gone.com/x) - _Example_\n")
-    r = CliRunner()
-    res = r.invoke(step.cli, ["--rebuild-published", "--db", tmp_db])
-    assert res.exit_code == 0, res.output
-    assert f"{name}: 2 urls" in res.output
-    assert "stamped 1, cleared 0, unmatched 1" in res.output
-    assert "https://gone.com/x" in res.output and "Dry run" in res.output
-    with sqlite3.connect(tmp_db) as conn:
-        assert conn.execute("SELECT published_at FROM published_articles WHERE id=?",
-                            (rid,)).fetchone()[0] is None
-    res = r.invoke(step.cli, ["--rebuild-published", "--days", "3", "--yes", "--db", tmp_db])
-    assert res.exit_code == 0, res.output
-    with sqlite3.connect(tmp_db) as conn:
-        assert conn.execute("SELECT published_at FROM published_articles WHERE id=?",
-                            (rid,)).fetchone()[0] is not None
-
-
 def test_modes_mutually_exclusive():
     r = CliRunner()
     assert r.invoke(step.cli, []).exit_code == 2
-    assert r.invoke(step.cli, ["--prepare", "--rebuild-published"]).exit_code == 2
+    assert r.invoke(step.cli, ["--prepare", "--sync-sent"]).exit_code == 2
     assert r.invoke(step.cli, ["--prepare", "--legacy-prepare"]).exit_code == 2
     assert r.invoke(step.cli, ["--apply-drafts", "S", "--apply-edit", "S"]).exit_code == 2
 

@@ -35,7 +35,7 @@ class ImproveEditionSectionInput(BaseModel):
 _SYSTEM = """\
 You are the editor of Skynet and Chill, a daily AI newsletter, revising one drafted section of today's issue based on a critique. Apply the critique's recommendations precisely, then re-check the whole section against the section rules. Do NOT add new information, do NOT introduce new stories, and do NOT change ids. You may normalize a `source` label per the house-style §2 label table.
 
-The section rules hold even if the critique says otherwise. In particular: never merge and never drop stories — if the critique asks you to remove or combine an item, keep it and set its `flag` instead; every input id stays exactly once; you never write URLs. After revising, COUNT THE WORDS of every summary again (at most 25).
+The section rules hold even if the critique says otherwise. In particular: never merge and never drop stories — if the critique asks you to remove or combine an item, keep it and set its `flag` instead; every input id stays exactly once; you never write URLs. After revising, COUNT THE WORDS of every summary again (15–25, hard cap 30).
 
 THE SECTION RULES
 """ + SECTION_RULES

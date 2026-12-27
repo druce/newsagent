@@ -15,6 +15,9 @@ compatibility: Requires the Claude Chrome extension and a logged-in app.beehiiv.
 | `#N …: "long old text" → "…new tail"` | an ellipsis (`…` or `...`) at the start or end of either side marks elided text the user didn't retype. It is **not** literal. See "Ellipses" below |
 | `#N …: "old"  means X` | rewrite `old` so it says X. You choose the wording and show it in the report. |
 | `#N …: "x" → "y" (reason)` | the reason is for you; apply `x` → `y` |
+| `N: "old" → "new" (reason)` | the newsagent:check fix list: a bare item number, no `#` or lead words. Same as `#N`. The old text may be in the item's link, its source label or its italic aside |
+| `if wrong: 36: "old" → "new"` | a newsagent:check conditional fix the user chose to apply: ignore the `if wrong:` prefix and apply it as `36:` |
+| `S7: "old" → "new" (reason)` | a section headline (the 7th section's Heading 1). Headings are textblocks, so `fx` edits them like any other text |
 | `#N kicker: "A: B:" → "A (B):"` | kickers are part of the link text, so they're edited the same way |
 | `Curly apostrophes and quotes → straight in: …` | a consistency pass over the whole draft (`fx.straighten()`) |
 | `#N: "- The Guardian" → "- the Guardian"` | a source label: italic and outside the link. Edit just the name (`The Guardian` → `the Guardian`), not the ` - ` |

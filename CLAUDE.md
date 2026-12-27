@@ -17,7 +17,7 @@ These were set by the user during the build and are non-negotiable in future wor
 1. **No Anthropic direct API.** No `anthropic` SDK, no `ANTHROPIC_API_KEY`. Claude models route through the `subagent` engine (which subprocesses `claude -p` against the user's Claude Code subscription). Allowed engines: `subagent`, `openrouter:<m>`, `openai:<m>`, `openai-decisions:<m>` (OpenAI Decisions API, yes/no predicate → probability; the rate_* axes), `google:<m>`.
 2. **Embeddings = OpenAI `text-embedding-3-large`.** Matches the legacy `umap_reducer.pkl` dimensions. Do not substitute another provider.
 3. **PromptConfig per legacy style.** Each prompt binds to a specific `default_engine` and `reasoning_effort` (0–10 scale). Subagent is the implicit fallback default if not specified.
-4. **Adaptive HTML scraping (runtime fallback) + operator-curated pins.** Each step adapts at fetch time: `gather` tries `httpx + BeautifulSoup` first (extracts `<a>` tags from landing pages), falls back to Playwright on failure; `download` follows the same `httpx → Playwright` shape but uses trafilatura on article pages. **`sites.scrape_method` is operator-curated config (a hard pin), NOT a heuristic cache** — gather/download never auto-write it. When httpx fails and Playwright recovers, the step logs a "consider pinning" notice; the operator decides whether to set `UPDATE sites SET scrape_method='playwright' WHERE domain=...`. Aggregator hosts with JS-based redirects (`news.google.com`, `t.co`, `lnkd.in`, `link.medium.com`, `l.facebook.com`, `out.reddit.com`) get an extra 10s `wait_for_url` after DCL in Playwright so the redirect resolves before we snapshot HTML. Domains marked `sites.bright_data_enabled=1` (Bloomberg, WSJ, CNN, Forbes, Fast Company by default) skip httpx/Playwright and route through the Bright Data Web Unlocker (`BRIGHTDATA_API_KEY` required, async + Semaphore(8)); URLs that fail both http and Playwright also get a final BD attempt as a fallback.
+4. **Adaptive HTML scraping (runtime fallback) + operator-curated pins.** Each step adapts at fetch time: `gather` tries `httpx + BeautifulSoup` first (extracts `<a>` tags from landing pages), falls back to Playwright on failure; `download` follows the same `httpx → Playwright` shape but uses trafilatura on article pages. **`sites.scrape_method` is operator-curated config (a hard pin), NOT a heuristic cache** — gather/download never auto-write it. When httpx fails and Playwright recovers, the step logs a "consider pinning" notice; the operator decides whether to set `UPDATE sites SET scrape_method='playwright' WHERE domain=...`. Aggregator hosts with JS-based redirects (`news.google.com`, `t.co`, `lnkd.in`, `link.medium.com`, `l.facebook.com`, `out.reddit.com`) get an extra 10s `wait_for_url` after DCL in Playwright so the redirect resolves before we snapshot HTML. Domains marked `sites.bright_data_enabled=1` (Bloomberg, WSJ, CNN, Forbes, Fast Company by default) skip httpx/Playwright and route through the Bright Data Web Unlocker (`BRIGHTDATA_API_KEY` required, async + Semaphore(8); native proxy `brd.superproxy.io:44445` by default since 2026-12-05, `BRIGHTDATA_MODE=api` for the old SDK `/request` path); URLs that fail both http and Playwright also get a final BD attempt as a fallback.
 
 See `~/.claude/projects/-Users-drucev-projects-newsagent/memory/` for the full memory store.
 
@@ -37,6 +37,14 @@ rebuilds the `published_articles` store from past `select` checkpoints). `newsag
 a Chrome/beehiiv-login pre-flight (`finalize edition` skips bluesky and imports `out/latest-edition.md`;
 `newsagent:edition` calls it automatically after rendering); it is the only skill that hard-requires the
 Chrome extension end to end and it never falls back to a headless browser.
+`newsagent:cut [n]` proposes cuts from the live beehiiv draft (read-only; house-style §5,
+default max(N−50, 5) keeping ≥40). `lib.steps.cut` reuses `lib.check.parse` for /check's `#N`
+numbering, joins items to `published_articles` by URL (7 days; `manual=1` = curate-added,
+missing = added in beehiiv), compares with the last 7 `published_at` stamps before the
+draft's own, and archives the dump to `beehiiv-dumps/` (gitignored). It never reads edition `.md` files.
+`newsagent:sync-sent` is the end-of-run step after the issue is sent: Chrome dump of sent issues →
+`edition --sync-sent --yes --sent-dump FILE` → `bsky_share_v3 --dry-run`; the user then runs
+`.venv/bin/python -m lib.steps.bsky_share_v3` (Bluesky + X via Buffer).
 `newsagent:fix` applies a pasted list of copy-edit fixes to that beehiiv draft in place
 (editor-model find → replace via `skills/beehiiv/scripts/fix_text.js`, marks preserved so
 link text stays linked); it never touches the local .md and never publishes.
@@ -63,13 +71,19 @@ Each engine accepts `reasoning_effort: int = 4` and maps it to provider-specific
 
 ## State and data storage
 
-- `newsletter_agent.db` — SQLite source of truth. Tables: `urls`, `articles`, `sites` (with `scrape_method`), `newsletters`, `agent_state`, `bsky_queue`, `published_articles`. Every step checkpoints to `agent_state` keyed by `(session_id, step_name)`. `bsky_queue` backs the share-to-Bluesky daemon (`url` UNIQUE → permanent dedup). `published_articles` is one row per URL (`url` UNIQUE) for every rated article: title, short_summary (one-liner), summary (bullets), site_name, cat, rating, `selected` (MMR pick), a `title+short_summary` embedding (selected rows only), `published_at`, and `bsky_status/uri/error/attempts` (written by `lib.steps.bsky_share_v2`, which posts a session's selected rows by rating; v1's 🦋 daemon still uses `bsky_queue`). Written by `select` (all rated rows, `published_at` NULL); `send` does not stamp (it only records a session's rows, unstamped, if `select` didn't). "Published" = `selected=1 AND published_at IS NOT NULL`, stamped only by `newsagent:edition` at render — the only rows `crossdedupe` reads for cross-day story-level suppression. On a URL seen again later, an unpublished row is overwritten by the newer session; a published row stays frozen; `bsky_*` is never overwritten.
+- `newsletter_agent.db` — SQLite source of truth. Tables: `urls`, `articles`, `sites` (with `scrape_method`), `newsletters`, `agent_state`, `bsky_queue`, `published_articles`. Every step checkpoints to `agent_state` keyed by `(session_id, step_name)`. `bsky_queue` backs the share-to-Bluesky daemon (`url` UNIQUE → permanent dedup). `published_articles` is one row per URL (`url` UNIQUE) for every rated article: title, short_summary (one-liner), summary (bullets), site_name, cat, rating, `selected` (MMR pick), a `title+short_summary` embedding (selected rows only), `published_at`, `bsky_status/uri/error/attempts` and `x_status/id/error`, and `final_headline`/`final_order` (the story's link text and position in the sent beehiiv issue, written by `edition --sync-sent`). `lib.steps.bsky_share_v3` posts the sent issue (`final_headline` set, `published_at` in the last 36h) in issue order, one story every 300s, to Bluesky and to X via Buffer (`lib/buffer_api.py`, `BUFFER_API_KEY`/`BUFFER_CHANNEL_ID`); `bsky_share_v2` (session picks by rating, `short_summary` text) is deprecated; v1's 🦋 daemon still uses `bsky_queue`. Written by `select` (all rated rows, `published_at` NULL); `send` does not stamp (it only records a session's rows, unstamped, if `select` didn't). "Published" = `selected=1 AND published_at IS NOT NULL`, stamped by `newsagent:edition` at render and then corrected at the start of the next `/edition` by `edition --sync-sent` to what the sent beehiiv issues actually carried (cut-before-send rows cleared, stories added in beehiiv inserted as `manual=1`) — the only rows `crossdedupe` reads for cross-day story-level suppression. On a URL seen again later, an unpublished row is overwritten by the newer session; a published row stays frozen; `bsky_*`/`x_*` are never overwritten.
 - `config.yaml` — systemwide operator settings (loaded by `lib/appconfig.py`).
   Currently `blocked_domains`: domains (and their subdomains) dropped at
   gather time (initial URL) and again at download time after redirects
   resolve (final URL) — the session-state record is removed but the `urls`
   row is kept for cross-session dedup. Distinct from per-source
   `include`/`exclude` in `sources.yaml`, which only apply to html sources.
+  Also `section_seeds`: standing section names (Nvidia, China, AI Safety and Risk, …), in
+  guideline order, used by both the daily pipeline and `/edition`. Select's consolidate round
+  takes them as a menu, not a checklist (seed name verbatim when a theme fits; merged or split
+  per day). Rewrite's critique/improve and the edition issue prompts order sections by editorial
+  weight first, then by this list as a guideline, culture and light items last
+  (`lib/prompts/_section_order.py`).
 - `download/` — article text cache (sha256-of-url filename).
 - `download/bsky-images/` — Bluesky image cache.
 - `runs/<SID>/` — per-step JSON artifacts (gather.json, filter.json, cluster.json, draft.json, etc.) + `summary.md` from `newsagent:pipeline`.
@@ -100,7 +114,8 @@ Every step is `.venv/bin/python -m lib.steps.<step>` (see `lib/steps/` for the l
 .venv/bin/python -m lib.steps.pipeline --from cluster --session SID
 
 # Curation page: toggle published_articles.selected for sessions since noon yesterday;
-# inline ✎ Edit (url / short_summary / site_name only), Delete, + Add story (latest session, cat Other)
+# inline ✎ Edit (url / short_summary / site_name only), Delete, + Add story (latest session, cat Other);
+# hides unselected stories rated <= 1 unless --all
 .venv/bin/python -m lib.steps.curate   # http://127.0.0.1:8766/
 
 # Pipeline GUI: workflow diagram, per-step Doc/Code/Log/State pop-ups, live log pane, chat +
@@ -113,9 +128,9 @@ tools/claude-gui.sh                    # claude session connected to the GUI's c
 # --prepare (synthetic edition-<stamp> session) → cluster → select --k 75 --no-record
 # → --review-cuts SID (editor review page) → --prepare-drafts SID (agents) → --apply-drafts SID (issue agent) → --apply-edit SID
 # (renders + stamps published_at) → newsagent:finalize edition. Old path: --legacy-*.
+.venv/bin/python -m lib.steps.edition --sync-sent [--yes]   # step 0: published_at := sent issues (dump via Chrome)
 .venv/bin/python -m lib.steps.edition --prepare [--kickers N]
 .venv/bin/python -m lib.steps.edition --review-cuts SID   # http://127.0.0.1:8768/ — check/uncheck every story, Done continues
-.venv/bin/python -m lib.steps.edition --rebuild-published [--yes]   # published_at from out/edition-*.md
 
 # Install (Playwright browser is a separate step)
 .venv/bin/pip install -e ".[dev]"

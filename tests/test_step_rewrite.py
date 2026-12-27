@@ -313,3 +313,14 @@ def test_rewrite_auto_sends_email_after_apply(tmp_db, monkeypatch, tmp_path):
 
     assert len(calls) == 1, f"expected one Gmail send, got {len(calls)}"
     assert "Daily AI" in calls[0][0]
+
+
+def test_rewrite_prepare_fills_section_order(tmp_db, monkeypatch, tmp_path):
+    from lib.steps.rewrite import _prepare_batch
+    monkeypatch.chdir(tmp_path)
+    Path("config.yaml").write_text("section_seeds:\n  - Nvidia\n  - China\n")
+    payload = json.loads(_prepare_batch("s_ord", "## A\n- x", 2).read_text())
+    for key in ("critique_user_prompt", "improve_user_prompt"):
+        assert "1. Nvidia\n2. China" in payload[key]
+        assert "{newsletter_markdown}" in payload[key]
+        assert "{section_order_text}" not in payload[key]

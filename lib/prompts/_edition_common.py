@@ -16,16 +16,16 @@ RULES = """\
 
 # Overrides of the docs, decided by the editor for this command.
 OVERRIDES = """\
-- EVERY item gets a kicker (this overrides house-style's "about one in five").
+- EVERY item gets a kicker (this overrides house-style's "most items carry a kicker"; the editor deletes the ones that don't land).
 - Under every item, propose exactly {kicker_count} alternative kickers in `alt_kickers`. Across an item's alternatives, mix the five techniques in gold-headlines.md (title/pop-culture swap, pun on a name, idiom or jargon twist, deadpan, ventriloquism); do not give the same technique twice in a row. Alternatives must differ in joke, not just wording.
-- Never drop items or merge multiple items into a single item. If an item looks like a duplicate of another, or like something house-style §5 would cut, keep it and set `flag` to one short line (e.g. 'possible duplicate of "Board stiff"', "§5: vendor PR without a hook"). Otherwise leave `flag` null.
+- Never drop items or merge multiple items into a single item. If an item looks like a duplicate of another, or like something house-style §5 would cut, keep it and set `flag` to one short line; for a cut candidate, lead with the house-style §5 cut label (e.g. 'possible duplicate of "Board stiff"', "Vendor PR: launch without a hook", "Small round: $8 million seed"). Otherwise leave `flag` null.
 - You do not write links. Each item is identified by its `id`; links are attached later from the database."""
 
 
-def load_style_docs(style_dir: Path = STYLE_DIR) -> str:
-    """The three editorial docs, concatenated with file headers."""
+def load_style_docs(style_dir: Path = STYLE_DIR, files: tuple[str, ...] = STYLE_FILES) -> str:
+    """The editorial docs (default: all three), concatenated with file headers."""
     parts = []
-    for name in STYLE_FILES:
+    for name in files:
         parts.append(f"===== {name} =====\n{(style_dir / name).read_text().strip()}\n")
     return "\n".join(parts)
 

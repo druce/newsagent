@@ -184,6 +184,40 @@ def test_prepare_consolidate_combines_hdbscan_plus_repechage(tmp_db, monkeypatch
     assert any(cid.startswith("repechage-") for cid in cluster_ids)
 
 
+def test_prepare_consolidate_includes_section_seeds(tmp_db, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    Path("config.yaml").write_text("section_seeds:\n  - Nvidia\n  - China\n")
+    _seed_state(tmp_db, session_id="s_seed")
+    rep_dir = Path("runs/s_seed/select-repechage-results")
+    rep_dir.mkdir(parents=True)
+    (rep_dir / "batch-000.json").write_text(json.dumps(
+        {"proposed_clusters": [], "unclustered_ids": ["8", "9"]}))
+    from lib.steps.select import cli as select_cli
+    result = CliRunner().invoke(select_cli, [
+        "--db", tmp_db, "--session", "s_seed", "--prepare-consolidate"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(Path("runs/s_seed/select-consolidate-batches/batch-000.json").read_text())
+    assert payload["section_seeds"] == ["Nvidia", "China"]
+    assert "- Nvidia\n- China" in payload["user_prompt"]
+
+
+def test_classic_consolidate_passes_section_seeds(tmp_db, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    Path("config.yaml").write_text("section_seeds:\n  - Nvidia\n")
+    state = _seed_state(tmp_db, session_id="s_cseed")
+    import lib.steps.select as sel
+    seen = {}
+
+    def fake_call(name, inputs, engine=None):
+        if name == "consolidate_cluster_names":
+            seen.update(inputs)
+            raise RuntimeError("stop here")
+        raise RuntimeError("skip")
+    monkeypatch.setattr(sel, "call_prompt", fake_call)
+    sel._classic_run(state, None, 50, 25)
+    assert seen["section_seeds"] == ["Nvidia"]
+
+
 # ---------------------------------------------------------------------------
 # Phase C: --prepare-reassign
 # ---------------------------------------------------------------------------

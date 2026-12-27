@@ -5,6 +5,8 @@ with selected=1 since noon yesterday (the curate page's window), runs the real
 `cluster` and `select` steps on it, then one draft agent per section and one
 whole-issue agent (see skills/edition/SKILL.md):
 
+    .venv/bin/python -m lib.steps.edition --sync-sent [--sent-dump PATH] [--yes]
+    #   → first: published_at := what the recently SENT beehiiv issues carried
     .venv/bin/python -m lib.steps.edition --prepare [--kickers 3] [--since SID]
     #   → Session: <SID>; then cluster + select (--k 75 --no-record) on SID
     .venv/bin/python -m lib.steps.edition --review-cuts SID [--port 8768] [--no-open]
@@ -15,8 +17,6 @@ whole-issue agent (see skills/edition/SKILL.md):
     #   → writes the issue batch; dispatch one Opus agent on edition-issue-batches
     .venv/bin/python -m lib.steps.edition --apply-edit SID
     #   → out/edition-<stamp>.md + out/latest-edition.md, stamps published_at
-    .venv/bin/python -m lib.steps.edition --rebuild-published [--days 14] [--yes]
-    #   → one-time history correction of published_at from out/edition-*.md
 
 The old merge-based path stays for one release behind --legacy-prepare,
 --legacy-apply-merge, --legacy-prepare-sections, --legacy-apply-sections and
@@ -59,7 +59,7 @@ from lib.edition_draft import (
 )
 from lib.edition_session import build_edition_session
 from lib.prompts._edition_common import load_style_docs
-from lib.republish import rebuild_published
+from lib.sent_sync import sync_sent
 from lib.state import NewsletterAgentState, StepStatus
 
 _RUNS = Path("runs")
@@ -234,16 +234,28 @@ def _apply_issue(sid: str, db_path: str, now: datetime, no_images: bool) -> None
         click.echo(f"  warning: {w}")
 
 
-def _rebuild(db_path: str, now: datetime, days: int, write: bool) -> None:
-    res = rebuild_published(db_path, _OUT, now, days=days, write=write)
-    click.echo(f"Editions in the last {days} days: {len(res['editions'])}")
-    for name, n in res["editions"].items():
-        click.echo(f"  {name}: {n} urls")
-    verb = "Wrote" if write else "Would write"
-    click.echo(f"{verb}: stamped {res['stamped']}, cleared {res['cleared']}, "
-               f"unmatched {len(res['unmatched_urls'])} url(s).")
-    for u in res["unmatched_urls"]:
-        click.echo(f"  unmatched: {u}")
+def _newest_sent_dump() -> Path:
+    found = sorted((Path.home() / "Downloads").glob("beehiiv-sent-*.json"), key=lambda p: p.stat().st_mtime)
+    if not found:
+        raise click.ClickException("no ~/Downloads/beehiiv-sent-*.json; dump the sent issues first "
+                                   "(skills/edition/SKILL.md step 0) or pass --sent-dump")
+    return found[-1]
+
+
+def _sync_sent(db_path: str, dump_path: Path | None, write: bool) -> None:
+    dump_path = dump_path or _newest_sent_dump()
+    res = sync_sent(db_path, json.loads(dump_path.read_text()), write=write)
+    click.echo(f"sent dump: {dump_path}")
+    verb = "" if write else "would be "
+    for p in res["posts"]:
+        ed = f"edition {p['edition']}" if p["edition"] else "no matching edition (send time used)"
+        click.echo(f"{p['title']} (sent {p['sent_at']}, {p['links']} links): {ed}; "
+                   f"{verb}cleared {p['cleared']}, {verb}stamped {p['stamped']}, {verb}added {p['inserted']}, "
+                   f"{verb}set {p['headlines']} headlines")
+        for u in p["inserted_urls"]:
+            click.echo(f"  added (not in published_articles): {u}")
+    if not res["posts"]:
+        click.echo("no sent posts in the dump")
     if not write:
         click.echo("Dry run — pass --yes to write.")
 
@@ -332,11 +344,15 @@ def _legacy_apply_edit(run: str, db_path: str, now: datetime, no_images: bool) -
 
 _CUT_REVIEW_PORT = 8768
 
-_MODES = ("--prepare, --review-cuts, --prepare-drafts, --apply-drafts, --apply-edit, --rebuild-published "
+_MODES = ("--sync-sent, --prepare, --review-cuts, --prepare-drafts, --apply-drafts, --apply-edit "
           "(or a --legacy-* mode)")
 
 
 @click.command()
+@click.option("--sync-sent", "sync_sent_flag", is_flag=True,
+              help="Reconcile published_at with the recently sent beehiiv issues (dry run unless --yes).")
+@click.option("--sent-dump", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None,
+              help="With --sync-sent: the dump (default newest ~/Downloads/beehiiv-sent-*.json).")
 @click.option("--prepare", is_flag=True,
               help="Build the edition session from the curated picks; prints Session: SID.")
 @click.option("--review-cuts", "review_cuts_sid", default=None, metavar="SID",
@@ -352,11 +368,7 @@ _MODES = ("--prepare, --review-cuts, --prepare-drafts, --apply-drafts, --apply-e
 @click.option("--apply-edit", "apply_edit_sid", default=None, metavar="SID",
               help="Validate the issue result, render out/edition-<stamp>.md, stamp "
                    "published_at.")
-@click.option("--rebuild-published", is_flag=True,
-              help="Rebuild published_at from out/edition-*.md (dry run unless --yes).")
-@click.option("--days", default=14, show_default=True, type=int,
-              help="With --rebuild-published: look-back window.")
-@click.option("--yes", is_flag=True, help="With --rebuild-published: write the changes.")
+@click.option("--yes", is_flag=True, help="With --sync-sent: write the changes.")
 @click.option("--legacy-prepare", is_flag=True,
               help="Old path: write the category-merge batch.")
 @click.option("--legacy-apply-merge", "legacy_apply_merge_run", default=None, metavar="RUN",
@@ -374,16 +386,16 @@ _MODES = ("--prepare, --review-cuts, --prepare-drafts, --apply-drafts, --apply-e
 @click.option("--no-images", is_flag=True,
               help="With --apply-edit: skip fetching a candidate image per item.")
 @click.option("--db", "db_path", default="newsletter_agent.db", show_default=True)
-def cli(prepare: bool, review_cuts_sid: str | None, port: int | None, no_open: bool,
+def cli(sync_sent_flag: bool, sent_dump: Path | None, prepare: bool, review_cuts_sid: str | None, port: int | None, no_open: bool,
         prepare_drafts_sid: str | None, apply_drafts_sid: str | None,
-        apply_edit_sid: str | None, rebuild_published: bool, days: int, yes: bool,
+        apply_edit_sid: str | None, yes: bool,
         legacy_prepare: bool, legacy_apply_merge_run: str | None,
         legacy_prepare_sections: bool, legacy_apply_sections_run: str | None,
         legacy_apply_edit_run: str | None, kicker_count: int, since: str | None,
         no_images: bool, db_path: str) -> None:
     """Draft the issue from published_articles picks (see skills/edition/SKILL.md)."""
-    modes = [prepare, bool(review_cuts_sid), bool(prepare_drafts_sid), bool(apply_drafts_sid),
-             bool(apply_edit_sid), rebuild_published, legacy_prepare,
+    modes = [sync_sent_flag, prepare, bool(review_cuts_sid), bool(prepare_drafts_sid), bool(apply_drafts_sid),
+             bool(apply_edit_sid), legacy_prepare,
              bool(legacy_apply_merge_run), legacy_prepare_sections,
              bool(legacy_apply_sections_run), bool(legacy_apply_edit_run)]
     if sum(modes) != 1:
@@ -392,7 +404,9 @@ def cli(prepare: bool, review_cuts_sid: str | None, port: int | None, no_open: b
         raise click.UsageError("--kickers must be >= 1")
     now = datetime.now()
 
-    if prepare:
+    if sync_sent_flag:
+        _sync_sent(db_path, sent_dump, yes)
+    elif prepare:
         _prepare(db_path, now, since, kicker_count)
     elif review_cuts_sid:
         _review_cuts(review_cuts_sid, db_path, port, not no_open)
@@ -402,8 +416,6 @@ def cli(prepare: bool, review_cuts_sid: str | None, port: int | None, no_open: b
         _apply_drafts(apply_drafts_sid, db_path, now)
     elif apply_edit_sid:
         _apply_issue(apply_edit_sid, db_path, now, no_images)
-    elif rebuild_published:
-        _rebuild(db_path, now, days, yes)
     elif legacy_prepare or legacy_prepare_sections:
         _legacy_prepare(db_path, now, since, kicker_count, merge=legacy_prepare)
     elif legacy_apply_merge_run:

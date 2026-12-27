@@ -225,7 +225,7 @@ def _render_headlines_request(groups: list[tuple[str, list[dict]]]) -> dict:
     return {
         "prompt": "bsky_headlines",
         "system_prompt": cfg.system_prompt,
-        "user_prompt": cfg.user_prompt.format(headlines_json=inp.headlines_json),
+        "user_prompt": cfg.user_prompt.format(**inp.model_dump()),
         "output_schema": BskyHeadlinesOutput.model_json_schema(),
         "headlines": headlines,
     }

@@ -1,8 +1,9 @@
 """Curation web server: pick stories for the newsletter by toggling
 `published_articles.selected`.
 
-Lists every row from sessions since noon of the previous calendar day, ordered
-by category then rating, 50 per page. Localhost only.
+Lists rows from sessions since noon of the previous calendar day, ordered
+by category then rating, 50 per page. Unselected stories rated 1 or below are
+hidden unless --all is given. Localhost only.
 
 Routes: GET / (page), POST /toggle?id= (flip selected), and JSON POSTs
 /update {id, url, short_summary, site_name}, /delete {id},
@@ -11,6 +12,7 @@ Routes: GET / (page), POST /toggle?id= (flip selected), and JSON POSTs
     .venv/bin/python -m lib.steps.curate            # http://127.0.0.1:8766/
     .venv/bin/python -m lib.steps.curate --since 2026-11-14-12-00-00
     .venv/bin/python -m lib.steps.curate --latest   # most recent session only
+    .venv/bin/python -m lib.steps.curate --all      # include low-rated stories
 """
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ from urllib.parse import parse_qs, urlparse
 
 import click
 
-from lib.curate import (CurateError, create_article, delete_article, fetch_page,
+from lib.curate import (DEFAULT_MIN_RATING, CurateError, create_article, delete_article, fetch_page,
                         latest_session, render_page, render_row, toggle_selected,
                         update_article, window_start)
 from lib.db import init_db
@@ -42,6 +44,7 @@ def _int_param(qs: dict, name: str) -> int | None:
 class _CurateHandler(BaseHTTPRequestHandler):
     db_path = ""  # bound per server via make_handler
     fixed_since: str | None = None  # --since; None = noon yesterday, per request
+    min_rating: float | None = DEFAULT_MIN_RATING  # None (--all) = show every row
 
     def _since(self) -> str:
         # Recomputed per request so a server left running keeps a rolling window.
@@ -67,7 +70,7 @@ class _CurateHandler(BaseHTTPRequestHandler):
             return
         page = _int_param(parse_qs(parsed.query), "page") or 1
         since = self._since()
-        result = fetch_page(self.db_path, since, page)
+        result = fetch_page(self.db_path, since, page, min_rating=self.min_rating)
         self._send(200, render_page(result, since), "text/html; charset=utf-8")
 
     def do_POST(self) -> None:  # noqa: N802 — http.server API
@@ -158,15 +161,19 @@ class _CurateHandler(BaseHTTPRequestHandler):
         pass
 
 
-def make_handler(db_path: str, since: str | None):
-    """Return a _CurateHandler subclass bound to db_path and an optional fixed window start."""
+def make_handler(db_path: str, since: str | None, show_all: bool = False):
+    """Return a _CurateHandler subclass bound to db_path, an optional fixed window
+    start, and the rating floor (none when show_all)."""
     return type("BoundCurateHandler", (_CurateHandler,),
-                {"db_path": db_path, "fixed_since": since})
+                {"db_path": db_path, "fixed_since": since,
+                 "min_rating": None if show_all else DEFAULT_MIN_RATING})
 
 
-def start_server(db_path: str, port: int, since: str | None) -> ThreadingHTTPServer:
+def start_server(db_path: str, port: int, since: str | None,
+                 show_all: bool = False) -> ThreadingHTTPServer:
     """Start the curate server on a daemon thread; return the server."""
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(db_path, since))
+    httpd = ThreadingHTTPServer(("127.0.0.1", port),
+                                make_handler(db_path, since, show_all))
     Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd
 
@@ -183,8 +190,11 @@ def start_server(db_path: str, port: int, since: str | None) -> ThreadingHTTPSer
                    "e.g. 2026-11-14-12-00-00).")
 @click.option("--latest", is_flag=True,
               help="Show only the most recent session (resolved at startup).")
+@click.option("--all", "show_all", is_flag=True,
+              help=f"Show every story. By default unselected stories rated "
+                   f"{DEFAULT_MIN_RATING:g} or below are hidden.")
 def cli(host: str | None, port: int | None, db_path: str, since: str | None,
-        latest: bool) -> None:
+        latest: bool, show_all: bool) -> None:
     """Serve the curation page for toggling published_articles.selected."""
     init_db(db_path)
     if latest:
@@ -196,9 +206,10 @@ def cli(host: str | None, port: int | None, db_path: str, since: str | None,
     resolved_port = port or int(os.environ.get("CURATE_PORT", str(_DEFAULT_PORT)))
     host = host or os.environ.get("CURATE_HOST", "127.0.0.1")
     httpd = ThreadingHTTPServer((host, resolved_port),
-                                make_handler(db_path, since))
+                                make_handler(db_path, since, show_all))
     window = since or "noon yesterday, rolling"
-    click.echo(f"Curate on http://{host}:{resolved_port}/ (since {window}). "
+    floor = "all ratings" if show_all else f"rating > {DEFAULT_MIN_RATING:g} or selected"
+    click.echo(f"Curate on http://{host}:{resolved_port}/ (since {window}; {floor}). "
                "Ctrl-C to stop.")
     try:
         httpd.serve_forever()

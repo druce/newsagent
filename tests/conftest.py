@@ -11,6 +11,10 @@ def _isolate_brightdata_env(monkeypatch):
     that exercise BD wiring should set it themselves (and mock the call)."""
     monkeypatch.delenv("BRIGHTDATA_API_KEY", raising=False)
     monkeypatch.delenv("BRIGHTDATA_ZONE", raising=False)
+    monkeypatch.delenv("BRIGHTDATA_MODE", raising=False)
+    monkeypatch.delenv("BRIGHTDATA_CUSTOMER_ID", raising=False)
+    monkeypatch.delenv("BRIGHTDATA_ZONE_PASSWORD", raising=False)
+    monkeypatch.delenv("BRIGHTDATA_CA_CERT", raising=False)
 
 
 @pytest.fixture(autouse=True)

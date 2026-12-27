@@ -14,6 +14,7 @@ from typing import List
 from pydantic import BaseModel, computed_field
 
 from lib.llm import PromptConfig, register_prompt
+from lib.prompts._section_order import section_order_text
 from lib.prompts._critic_schemas import CritiqueResult
 from lib.prompts._edition_common import OVERRIDES, RULES
 
@@ -25,6 +26,13 @@ class CritiqueEditionIssueInput(BaseModel):
     docs: str
     # When set, printed instead of the list (a batch that already shows the list once).
     recent_kickers_ref: str = ""
+    section_order: List[str] = []  # config.yaml section_seeds, in guideline order
+
+    @computed_field
+    @property
+    def section_order_text(self) -> str:
+        return section_order_text(self.section_order)
+
 
     @computed_field
     @property
@@ -47,10 +55,10 @@ The ground truth is the incoming draft the final edit started from (THE DRAFT in
 For the issue, you WILL check:
 1. Coverage: every item of the incoming draft appears exactly once across all clusters; no id is missing, repeated or invented; no two stories were merged into one item; no item contains a URL. Name any violation by id.
 2. Facts: no summary states anything that is not in the item's `facts` or its drafted summary; no invented numbers, names or quotes.
-3. Issue order (house-style §1): the lead cluster is the day's dominant story by editorial weight (not input order) and has 3–10 items; markets/compute, policy, security and labor sit in the middle; culture, oddities and light items at the tail. Items sit in the cluster that fits them; single-item clusters are folded into a relevant cluster or the final catchall. Items within each cluster run most consequential first, follow-ups and contrasts next, lighter items last.
-4. Copy edit of every summary (house-style §2, §3 and §6): one plain sentence, actor first, present tense, no terminal period, at most 25 words (aim 10–20; count them and name every one over 20), no backstory or second facts, no source attribution (outlet or medium) anywhere; AI, US/UK/UN, `$40 billion`, `%`, vendor spellings of model and company names, American spelling, straight quotes, no em dashes; grammar, typos and names. Judge each `source` against the §2 label table and flag a domain, page title, section tag, typo or a form the table says not to use, giving the correct label.
-5. Kickers, issue-wide: judge each against the gold kickers in the docs. Does it land on its own and get funnier after the summary? Flag labels instead of jokes, generic AI wordplay, kickers that need a fact the summary omits, jokes aimed at the people harmed, pun words repeated in the summary, and kickers over 7 words. Across the WHOLE issue, no two kickers may share a pun word or frame (name both ids); none may repeat a frame on the gold-headlines repeat list or in the RECENT KICKERS list, including the same frame reworded (name the id and the recent kicker it repeats). Every item has exactly the required number of distinct `alt_kickers` that mix the techniques.
-6. Section titles: each captures its cluster as a whole, is 1–7 words, punny but clear, and is in sentence case like the gold section titles (do not penalize sentence case; capitalizing every word is wrong unless a referenced title's own capitalization is the joke). A title must not reuse the pun word, reference or frame of a kicker in its cluster, no two titles may share a frame, and none may repeat the repeat list or the recent kickers. Each cluster has exactly the required number of `title_alts` that differ in joke. The titles came from the section writers: ask for a change only when one fails these checks or no longer fits its cluster, not for taste.
+3. Issue order (house-style §1 and SECTION ORDER in the prompt): the lead cluster is the day's dominant story by editorial weight (not input order) and has 3–10 items, the rest follow the standing order as a guideline with related stories kept together, and culture, oddities and light items sit at the tail. Items sit in the cluster that fits them; single-item clusters are folded into a relevant cluster or the final catchall. Items within each cluster run most consequential first, follow-ups and contrasts next, lighter items last.
+4. Copy edit of every summary (house-style §2, §3 and §6): one plain sentence, actor first, present tense for current actions and statements, past for completed events, no terminal period, 15–25 words with a hard cap of 30 (count them and name every one over 30), one main fact plus its most striking specific (a semicolon may join one closely related second fact), no backstory, no source attribution (outlet or medium) anywhere; AI, US/UK/UN, `$40 billion`, `%`, one through nine spelled out, AP dates, no serial comma, hyphen in ranges, vendor spellings of model and company names, American spelling, straight quotes, no em dashes; grammar, typos and names. Judge each `source` against the §2 label table and flag a domain, page title, section tag, typo or a form the table says not to use, giving the correct label.
+5. Kickers, issue-wide: judge each against the gold kickers in the docs. Does it land on its own and get funnier after the summary? Flag labels instead of jokes, generic AI wordplay, kickers that need a fact the summary omits, jokes aimed at the people harmed, pun words repeated in the summary, and kickers over 7 words (up to 10 is fine for a ventriloquism or deadpan line where the whole line is the joke). Across the WHOLE issue, no two kickers may share a pun word or frame (name both ids); none may repeat a frame on the gold-headlines repeat list or in the RECENT KICKERS list, including the same frame reworded (name the id and the recent kicker it repeats). Every item has exactly the required number of distinct `alt_kickers` that mix the techniques.
+6. Section titles: each captures its cluster as a whole, is 2–6 words with no terminal punctuation (a question keeps its ?), punny but clear, and is in sentence case like the gold section headlines ("Gray market gold rush", "Bots and piece") (do not penalize sentence case; capitalizing every word is wrong unless a referenced title's own capitalization is the joke). A title must not reuse the pun word, reference or frame of a kicker in its cluster, no two titles may share a frame, and none may repeat the repeat list or the recent kickers. Each cluster has exactly the required number of `title_alts` that differ in joke. The titles came from the section writers: ask for a change only when one fails these checks or no longer fits its cluster, not for taste.
 7. Subtitle (house-style §1, gold subtitles): 2–8 words riffing on the lead theme (a film, song or idiom twist works best), no typos, no prompt or instruction text (§6 item 1), and exactly 5 distinct `subtitle_alts` that differ in joke.
 8. Flags and notes: a likely duplicate carries `flag` 'possible duplicate of "<the other item's kicker>"' on the later item; §5 cut candidates are flagged with a short reason; items without such a problem have `flag` null. `notes` are short one-liners for the editor-in-chief.
 
@@ -73,6 +81,9 @@ Each item needs exactly {kicker_count} `alt_kickers`, each cluster exactly {kick
 
 THE DOCS (style-guide.md = voice and stance; gold-headlines.md = kicker, section-title and subtitle calibration and the repeat list; house-style.md = issue anatomy, item format, mechanics, selection, pre-send checklist)
 {docs}
+
+SECTION ORDER
+{section_order_text}
 
 RECENT KICKERS (printed in the last 30 days; no kicker or title in this issue may reuse one or its frame)
 {recent_kickers_text}

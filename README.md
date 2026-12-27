@@ -25,7 +25,8 @@ Gathers headlines from ~18 sources, filters by AI-relevance via LLM, downloads +
    Details under *How to run*.
 
 2. **Curate** — `.venv/bin/python -m lib.steps.curate` opens http://127.0.0.1:8766/, a page over
-   `published_articles` for every session since noon yesterday. **Select** toggles a story in or
+   `published_articles` for every session since noon yesterday (unselected stories rated 1 or below
+   are hidden; `--all` shows them). **Select** toggles a story in or
    out of the issue. **✎ Edit** fixes the URL, headline or source, **Delete** removes the row, and
    **+ Add story** adds your own. Details under *Curate stories*.
 
@@ -42,9 +43,11 @@ Gathers headlines from ~18 sources, filters by AI-relevance via LLM, downloads +
    draft, not the local `.md`: the draft is the source of truth from here on.
 
 5. **Final AI review: CUT, CHECK, FIX** — before sending:
-   - **CUT:** an AI pass over the draft that flags stories to cut, using the selection rules in
-     [house-style.md §5](docs/style/house-style.md) (vendor PR, small funding rounds,
-     duplicates, …).
+   - **CUT:** **`/newsagent:cut [n]`** reads the live draft and proposes stories to cut, using
+     the selection rules in [house-style.md §5](docs/style/house-style.md) (vendor PR, small
+     funding rounds, duplicates, stories run in the last 7 issues, …). By default it proposes
+     max(N − 50, 5) cuts but never leaves fewer than 40; `n` asks for exactly n. Cuts are ranked
+     most to least confident, plus up to 5 borderline keeps. It's read-only: you make the cuts.
    - **CHECK:** an AI pass that proofs against the pre-send checklist in
      [house-style.md §6](docs/style/house-style.md) (subtitle, names, source labels, broken
      markdown, grammar, tracking params). It produces a list of fixes.
@@ -81,6 +84,7 @@ The older Bluesky-based roundup (🦋 share → `/newsagent:bluesky` → `/newsa
 | `newsagent:pipeline` | Top-level orchestrator for the 14 steps above. |
 | `newsagent:edition` | House-style issue draft from curated picks → `out/edition-<stamp>.md` → beehiiv draft. |
 | `newsagent:finalize` | `finalize edition`: import `out/latest-edition.md` into beehiiv. No argument: run `bluesky` then `beehiiv`. Chrome/beehiiv-login pre-flight first; never falls back to a headless browser. |
+| `newsagent:cut` | Propose cuts from the live beehiiv draft (house-style §5, target 50 items). Read-only. |
 | `newsagent:fix` | Apply a pasted copy-edit fix list to the live beehiiv draft. |
 | `newsagent:beehiiv` | Import the Bluesky digest (or an edition `.md`) into a beehiiv draft via the Chrome extension. Draft only — never publishes. |
 | `newsagent:bluesky` | Standalone Bluesky digest. |
@@ -89,8 +93,10 @@ The older Bluesky-based roundup (🦋 share → `/newsagent:bluesky` → `/newsa
 | `newsagent:recover`, `reset`, `checkpoint` | Error recovery. |
 | `newsagent:diff`, `gc`, `backfill-published` | Maintenance. |
 
-Curation (`lib.steps.curate`) and the Bluesky share daemons (`lib.steps.bsky_share`,
-`lib.steps.bsky_share_v2`) are plain CLIs with no skill.
+| `newsagent:sync-sent` | After sending the issue: dump sent issues from beehiiv, sync `published_articles` (incl. final headlines), preview the Bluesky/X posts. |
+
+Curation (`lib.steps.curate`) and the share posters (`lib.steps.bsky_share`,
+`lib.steps.bsky_share_v3`; `bsky_share_v2` is deprecated) are plain CLIs with no skill.
 
 ---
 
@@ -238,6 +244,7 @@ to the URL's domain, and `selected=1`. A URL that already exists is rejected.
 ```bash
 .venv/bin/python -m lib.steps.curate                 # http://127.0.0.1:8766/
 # --since 2026-11-14-12-00-00   earliest session id to show (default: noon yesterday)
+# --all                         also show unselected stories rated 1 or below
 # --latest                      only the most recent session
 # --port / --host               override $CURATE_PORT / $CURATE_HOST
 ```
@@ -266,9 +273,13 @@ articles, using the same steps that build `out/latest.html`:
 6. `/newsagent:finalize edition` runs automatically and imports the md into a beehiiv
    draft (Chrome extension + beehiiv login required).
 
-`edition --rebuild-published [--yes]` is the one-time correction that rebuilds recent
-`published_at` history from the `out/edition-*.md` files. The old merge-based path stays for
-one release behind `--legacy-*` flags.
+Before anything else, `/newsagent:edition` syncs `published_at` with the issues beehiiv
+actually sent in the last 7 days (`edition --sync-sent --yes`, after a read-only dump of the
+sent posts through the Chrome extension). Stories cut in beehiiv before sending are cleared,
+and stories added in beehiiv are inserted as hand-added rows, so `crossdedupe` and the next
+edition only treat as "already run" what readers actually got.
+
+The old merge-based path stays for one release behind `--legacy-*` flags.
 
 The output is `out/edition-<stamp>.md` (and `out/latest-edition.md`). Alternatives, flags,
 the MMR cut list and notes appear as `- Label: text` bullets, which become bulleted
@@ -280,6 +291,20 @@ change it.
 /newsagent:edition                 # 3 alternative kickers per item
 /newsagent:edition --kickers 10    # more alternatives
 ```
+
+### Propose cuts from the beehiiv draft (`/newsagent:cut`)
+
+```bash
+/newsagent:cut        # max(N-50, 5) cuts, never below 40 items left
+/newsagent:cut 8      # exactly 8
+```
+
+Dumps the live draft through Chrome (same dump and `#N` numbering as `/newsagent:check`),
+then runs `.venv/bin/python -m lib.steps.cut [--n N] [--dump PATH]`. That step joins each item
+to `published_articles` by URL (rating, manual, or not in the DB = added in beehiiv), lists the
+last 7 sent issues for repeat checks, and archives the dump to
+`beehiiv-dumps/YYYY-MM-DD-HH-MM.json`. The session running the skill picks the cuts. Never reads
+the edition `.md`. See [skills/cut/SKILL.md](skills/cut/SKILL.md).
 
 ### Apply copy-edit fixes to the beehiiv draft (`/newsagent:fix`)
 
@@ -364,7 +389,24 @@ IPv4-only daemon isn't listening. Each URL is queued at most once, ever (permane
 One item posts per `--interval` for gentle rate-limiting; the queue lives in the
 `bsky_queue` table (`sqlite3 newsletter_agent.db "select status, title from bsky_queue"`).
 
-#### Auto-post a session's picks (v2, no clicking)
+#### Post the sent issue to Bluesky + X (v3)
+
+After the issue is sent, run `/newsagent:sync-sent` (dumps the sent issue and writes each
+story's `final_headline` — "Kicker: headline" as it ran — and `final_order`). Then:
+
+```bash
+.venv/bin/python -m lib.steps.bsky_share_v3 --dry-run   # order, pending channels, LONG flags
+.venv/bin/python -m lib.steps.bsky_share_v3             # one story every 300s, Bluesky + X
+.venv/bin/python -m lib.steps.bsky_share_v3 --hours 48 --no-x
+```
+
+Stories stamped in the last `--hours` (36) go out in issue order. Bluesky gets the headline
+(≤300 chars) as a link card; X gets the headline (≤256) plus the URL via Buffer
+(`BUFFER_API_KEY`, `BUFFER_CHANNEL_ID`; missing → Bluesky only). Over-length headlines are
+cut at a sentence or word boundary and flagged. Each channel's status is tracked separately
+(`bsky_status`, `x_status`); a Buffer rate limit turns X off for the rest of the run.
+
+#### Auto-post a session's picks (v2, deprecated)
 
 Posts the session's `selected=1` stories from `published_articles`, highest rating first,
 one every `--interval` seconds, and exits when none are left. Post text is the
@@ -530,7 +572,7 @@ NEWS_PROMPT_BATTLE_ENGINE=openrouter:google/gemini-2.5-flash \
 
 ## Architecture
 
-- **SQLite source of truth:** `newsletter_agent.db` with tables `urls`, `articles`, `sites`, `newsletters`, `published_articles`, `agent_state`, `bsky_queue`. Every step checkpoints to `agent_state` keyed by `(session_id, step_name)`. `published_articles` (one row per URL) feeds curation, edition, crossdedupe and the v2 Bluesky poster.
+- **SQLite source of truth:** `newsletter_agent.db` with tables `urls`, `articles`, `sites`, `newsletters`, `published_articles`, `agent_state`, `bsky_queue`. Every step checkpoints to `agent_state` keyed by `(session_id, step_name)`. `published_articles` (one row per URL) feeds curation, edition, crossdedupe and the v3 Bluesky/X poster.
 - **Pydantic state:** `NewsletterAgentState` extends a generic `WorkflowState` (14 ordered steps with status + timing).
 - **Single LLM entry point:** `lib/llm.call_prompt(prompt_name, inputs, engine=...)`. Engines live in `lib/engines/`.
 - **Per-prompt config:** each prompt is a separate module under `lib/prompts/` declaring engine + reasoning_effort + schema.

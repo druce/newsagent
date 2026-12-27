@@ -67,6 +67,28 @@ def test_brightdata_error_status_returns_error():
     assert err and "status=error" in err
 
 
+def test_brightdata_error_status_includes_sdk_error_message():
+    # The SDK doesn't raise on timeout; it returns success=False with the
+    # reason in .error. That reason must reach the pipeline's error string.
+    client = MagicMock()
+    client.scrape_url.return_value = SimpleNamespace(
+        status="error",
+        data=None,
+        error="Unexpected error: Request timeout after 90 seconds",
+    )
+    _, _, _, err = brightdata.scrape_single_url_brightdata(
+        "https://www.wsj.com/x", client=client
+    )
+    assert err is not None
+    assert err.startswith("bright data status=error")
+    assert "Request timeout after 90 seconds" in err
+
+
+def test_brightdata_default_timeout_allows_slow_wsj_landing():
+    # WSJ's landing page took ~110s through Web Unlocker on 2026-11-30.
+    assert brightdata._DEFAULT_TIMEOUT >= 180
+
+
 def test_brightdata_empty_data_returns_error():
     client = MagicMock()
     client.scrape_url.return_value = _fake_result(data="")
@@ -106,7 +128,8 @@ def test_brightdata_sdk_exception_returns_error():
     assert err and "boom" in err
 
 
-def test_brightdata_batch_uses_async_client_concurrently():
+def test_brightdata_batch_uses_async_client_concurrently(monkeypatch):
+    monkeypatch.setenv("BRIGHTDATA_MODE", "api")
     html = "<html>" + ("x " * 600) + "</html>"
 
     class FakeAsyncClient:
@@ -148,6 +171,129 @@ def test_brightdata_batch_no_api_key_returns_per_url_errors(monkeypatch):
     assert set(results.keys()) == {"https://a.example/x", "https://b.example/y"}
     for _, _, _, err in results.values():
         assert err and "BRIGHTDATA_API_KEY" in err
+
+
+# ── native proxy transport (default since 2026-12-05) ──────────────────
+
+import asyncio
+
+import httpx
+
+_ARTICLE = "<html><body><article><p>" + ("A substantial article body. " * 60) + "</p></article></body></html>"
+
+
+def _run_proxy(urls, handler, concurrency=8):
+    return asyncio.run(
+        brightdata._proxy_scrape_many(
+            urls,
+            username="u",
+            password="p",
+            timeout=10,
+            concurrency=concurrency,
+            transport=httpx.MockTransport(handler),
+        )
+    )
+
+
+def test_proxy_is_default_mode():
+    assert brightdata._mode() == "proxy"
+
+
+def test_proxy_success_returns_text_and_final_url():
+    def handler(req):
+        if req.url.path == "/old":
+            return httpx.Response(301, headers={"location": "https://a.example/new"})
+        return httpx.Response(200, text=_ARTICLE)
+
+    res = _run_proxy(["https://a.example/old"], handler)
+    text, html, final_url, err = res["https://a.example/old"]
+    assert err is None
+    assert text and len(text) > 400
+    assert html == _ARTICLE
+    assert final_url == "https://a.example/new"
+
+
+def test_proxy_http_error_surfaces_brd_reason():
+    def handler(req):
+        return httpx.Response(502, headers={"x-brd-err-msg": "target blocked"}, text="")
+
+    text, html, _, err = _run_proxy(["https://a.example/x"], handler)["https://a.example/x"]
+    assert text is None and html is None
+    assert err == "bright data proxy HTTP 502: target blocked"
+
+
+def test_proxy_thin_extract_keeps_html():
+    page = "<html><body><p>Subscribe to read</p></body></html>"
+    text, html, _, err = _run_proxy(
+        ["https://a.example/x"], lambda req: httpx.Response(200, text=page)
+    )["https://a.example/x"]
+    assert text is None
+    assert html == page
+    assert "thin" in err
+
+
+def test_proxy_transport_exception_is_per_url():
+    def handler(req):
+        if "bad" in str(req.url):
+            raise httpx.ConnectTimeout("slow")
+        return httpx.Response(200, text=_ARTICLE)
+
+    res = _run_proxy(["https://a.example/good", "https://a.example/bad"], handler)
+    assert res["https://a.example/good"][3] is None
+    assert "ConnectTimeout" in res["https://a.example/bad"][3]
+
+
+def test_proxy_credentials_from_env_skip_api(monkeypatch):
+    monkeypatch.setenv("BRIGHTDATA_CUSTOMER_ID", "hl_test")
+    monkeypatch.setenv("BRIGHTDATA_ZONE_PASSWORD", "secret")
+    user, pw = brightdata._proxy_credentials(None, "zone1")
+    assert user == "brd-customer-hl_test-zone-zone1"
+    assert pw == "secret"
+
+
+def test_proxy_credentials_looked_up_from_api_and_cached(monkeypatch):
+    calls = []
+
+    class FakeClient:
+        def __init__(self, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url, headers=None, params=None):
+            calls.append(url)
+            req = httpx.Request("GET", url)
+            if url.endswith("/status"):
+                return httpx.Response(200, json={"customer": "hl_x"}, request=req)
+            return httpx.Response(200, json={"password": ["pw1"]}, request=req)
+
+    monkeypatch.setattr(brightdata, "_cred_cache", {})
+    monkeypatch.setattr(brightdata.httpx, "Client", FakeClient)
+    assert brightdata._proxy_credentials("tok", "z") == ("brd-customer-hl_x-zone-z", "pw1")
+    assert brightdata._proxy_credentials("tok", "z") == ("brd-customer-hl_x-zone-z", "pw1")
+    assert len(calls) == 2  # second call served from cache
+
+
+def test_proxy_mode_batch_routes_through_proxy(monkeypatch):
+    monkeypatch.setenv("BRIGHTDATA_CUSTOMER_ID", "hl_test")
+    monkeypatch.setenv("BRIGHTDATA_ZONE_PASSWORD", "secret")
+    seen = {}
+
+    async def fake_many(urls, **kw):
+        seen.update(kw)
+        return {u: ("t", "h", u, None) for u in urls}
+
+    monkeypatch.setattr(brightdata, "_proxy_scrape_many", fake_many)
+    out = brightdata.scrape_urls_brightdata(["https://a.example/x"])
+    assert out == {"https://a.example/x": ("t", "h", "https://a.example/x", None)}
+    assert seen["username"] == "brd-customer-hl_test-zone-sdk_unlocker"
+    assert seen["password"] == "secret"
+    one = brightdata.scrape_single_url_brightdata("https://a.example/y")
+    assert one == ("t", "h", "https://a.example/y", None)
 
 
 @pytest.mark.skipif(

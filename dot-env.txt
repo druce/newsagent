@@ -82,6 +82,11 @@ SPOTIFY_CLIENT_SECRET=''
 BSKY_USERNAME=''
 BSKY_SECRET=''
 
+# X (Twitter) via Buffer, for lib.steps.bsky_share_v3. Key: publish.buffer.com/settings/api.
+# Channel id: the X channel's id from Buffer's `channels` GraphQL query.
+BUFFER_API_KEY=''
+BUFFER_CHANNEL_ID=''
+
 # Port for the share-to-Bluesky enqueue daemon (lib.steps.bsky_share).
 # Must match the port the newsletter's butterfly links point at. Default 8765.
 BSKY_QUEUE_PORT='8765'
@@ -109,3 +114,14 @@ GOOGLE_UPLOADER_SERVICE_ACCOUNT_ID=''
 # (session-only cookies; see lib/fetch/site_logins.py). Optional.
 DIGITIMES_EMAIL=''
 DIGITIMES_PASSWORD=''
+
+# Bright Data Web Unlocker (paywalled / anti-bot domains in download, gather recovery).
+# Default transport is the native proxy brd.superproxy.io:44445. The customer id and
+# zone password are looked up from the account API with the key, so only the key is needed.
+BRIGHTDATA_API_KEY=''
+# Optional overrides:
+# BRIGHTDATA_ZONE=sdk_unlocker
+# BRIGHTDATA_MODE=proxy          # or "api" for the old brightdata-sdk /request path
+# BRIGHTDATA_CUSTOMER_ID=''      # skips the /status lookup
+# BRIGHTDATA_ZONE_PASSWORD=''    # skips the /zone lookup
+# BRIGHTDATA_CA_CERT=''          # path to Bright Data's CA bundle; unset = TLS not verified (curl -k)

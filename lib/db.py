@@ -82,7 +82,12 @@ _SCHEMA_STATEMENTS = [
         bsky_error TEXT,
         bsky_attempts INTEGER NOT NULL DEFAULT 0,
         text_path TEXT,
-        manual INTEGER NOT NULL DEFAULT 0
+        manual INTEGER NOT NULL DEFAULT 0,
+        final_headline TEXT,
+        final_order INTEGER,
+        x_status TEXT NOT NULL DEFAULT 'none',
+        x_id TEXT,
+        x_error TEXT
     )
     """,
     """
@@ -158,6 +163,14 @@ _PUBLISHED_ARTICLES_NEW_COLUMNS = (
     ("bsky_attempts", "INTEGER NOT NULL DEFAULT 0"),
     ("text_path", "TEXT"),
     ("manual", "INTEGER NOT NULL DEFAULT 0"),
+    # Written by `edition --sync-sent` from the sent beehiiv issue (link text as sent,
+    # 1-based story position); read by lib.steps.bsky_share_v3.
+    ("final_headline", "TEXT"),
+    ("final_order", "INTEGER"),
+    # X (Twitter) via Buffer, posted by lib.steps.bsky_share_v3.
+    ("x_status", "TEXT NOT NULL DEFAULT 'none'"),
+    ("x_id", "TEXT"),
+    ("x_error", "TEXT"),
 )
 
 

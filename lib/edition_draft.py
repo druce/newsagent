@@ -23,6 +23,7 @@ from pydantic import ValidationError
 
 from lib.edition import _check_items, _fresh_dir, _write_batch, validate_issue
 from lib.embeddings import embed_texts
+from lib.appconfig import load_app_config
 from lib.prompts._dispatch_schemas import EditionDraftResult, EditionIssueResult, EditionSection
 from lib.prompts.critique_edition_issue import (
     CRITIQUE_EDITION_ISSUE,
@@ -60,7 +61,7 @@ ISSUE_RESULTS = "edition-issue-results"
 DUP_THRESHOLD = 0.70
 MAX_EDITS = 2
 ACCEPT_THRESHOLD = 8.0
-MAX_TITLE_WORDS = 7
+MAX_TITLE_WORDS = 6  # house-style §1: section headlines are 2–6 words
 
 _SECTION_PLACEHOLDER = "<<SECTION_JSON>>"
 _FEEDBACK_PLACEHOLDER = "<<FEEDBACK>>"
@@ -296,9 +297,14 @@ Output schema:
 """
 
 
-def build_issue_batch(run_dir: Path, docs: str, recent: list[str]) -> Path:
-    """The single whole-issue loop batch from sections.json + merge.json; returns its .json."""
+def build_issue_batch(run_dir: Path, docs: str, recent: list[str],
+                      section_order: list[str] | None = None) -> Path:
+    """The single whole-issue loop batch from sections.json + merge.json; returns its .json.
+
+    `section_order` is the guideline section order (default: config.yaml section_seeds)."""
     run_dir = Path(run_dir)
+    if section_order is None:
+        section_order = list(load_app_config().section_seeds)
     sections = json.loads((run_dir / "sections.json").read_text())
     merge_path = run_dir / "merge.json"
     duplicates = (json.loads(merge_path.read_text()).get("duplicates") or []
@@ -307,14 +313,15 @@ def build_issue_batch(run_dir: Path, docs: str, recent: list[str]) -> Path:
         (run_dir / DRAFT_BATCHES / "batch-000.json").read_text())["kicker_count"])
     write_user = _render_edit(EditEditionInput(
         sections=sections, kicker_count=kicker_count, recent_kickers=recent,
-        docs=docs, duplicates=duplicates))
+        docs=docs, duplicates=duplicates, section_order=section_order))
     critique_user = _render_critique_issue(CritiqueEditionIssueInput(
         issue_json=_ISSUE_PLACEHOLDER, kicker_count=kicker_count,
-        recent_kickers=[], recent_kickers_ref=_RECENT_POINTER, docs=_DOCS_POINTER))
+        recent_kickers=[], recent_kickers_ref=_RECENT_POINTER, docs=_DOCS_POINTER,
+        section_order=section_order))
     improve_user = _render_improve_issue(ImproveEditionIssueInput(
         issue_json=_ISSUE_PLACEHOLDER, feedback=_FEEDBACK_PLACEHOLDER,
         kicker_count=kicker_count, recent_kickers=[], recent_kickers_ref=_RECENT_POINTER,
-        docs=_DOCS_POINTER))
+        docs=_DOCS_POINTER, section_order=section_order))
     header = _ISSUE_LOOP_HEADER.format(
         iss=_ISSUE_PLACEHOLDER, fb=_FEEDBACK_PLACEHOLDER, thr=ACCEPT_THRESHOLD,
         edits=MAX_EDITS, schema=json.dumps(EditionIssueResult.model_json_schema(), indent=1))

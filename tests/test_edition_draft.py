@@ -87,14 +87,14 @@ def test_validate_draft_rejects_missing_id_and_wrong_alt_count():
 
 def test_validate_draft_rejects_long_headline():
     res = _result([11, 12])
-    res["items"][0]["summary"] = " ".join(["w"] * 26)
+    res["items"][0]["summary"] = " ".join(["w"] * 31)
     errors, _ = validate_draft(res, BATCH)
-    assert any("over 25 words" in e for e in errors)
+    assert any("over 30 words" in e for e in errors)
 
 
 def test_validate_draft_warnings_and_schema_error():
     res = _result([11, 12], title="one two three four five six seven eight", accepted=False)
-    res["items"][0]["kicker"] = " ".join(["k"] * 9)
+    res["items"][0]["kicker"] = " ".join(["k"] * 11)
     errors, warnings = validate_draft(res, BATCH)
     assert errors == []
     assert len(warnings) == 3
@@ -225,6 +225,14 @@ def test_build_issue_batch_includes_duplicates_and_recent(tmp_path):
     assert md.count("Frame from last week") == 1  # recent kickers embedded once
     assert md.count("DOCS-MARKER") == 1  # docs embedded once, not per template
     assert '"facts": "Short 11"' in md
+
+
+def test_build_issue_batch_includes_section_order(tmp_path):
+    from lib.edition_draft import ISSUE_BATCHES, build_issue_batch
+    _issue_run(tmp_path)
+    build_issue_batch(tmp_path, "DOCS", [], section_order=["Nvidia", "China"])
+    md = (tmp_path / ISSUE_BATCHES / "batch-000.md").read_text()
+    assert "1. Nvidia\n2. China" in md
 
 
 def test_check_batch_routes_issue_loop(tmp_path):

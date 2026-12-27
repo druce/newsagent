@@ -41,8 +41,30 @@ def test_bsky_headlines_system_prompt_is_punny_headline_rewrites():
 
 
 def test_bsky_headlines_carries_editorial_voice():
-    """The port keeps the legacy witty/irreverent register and example puns."""
+    """Voice comes from docs/style (single source), not a hard-coded copy."""
     cfg = get_prompt("bsky_headlines")
-    system = cfg.system_prompt
-    assert "irreverent" in system.lower() or "witty" in system.lower()
-    assert "Sue-perintelligence" in system or "Tim Cooked" in system
+    assert "witty" in cfg.system_prompt.lower() or "irreverent" in cfg.system_prompt.lower()
+    assert "Sue-perintelligence" not in cfg.system_prompt  # legacy example list is gone
+    assert "{docs}" in cfg.user_prompt
+
+
+def test_bsky_headlines_loads_style_docs():
+    from lib.prompts.bsky_headlines import BskyHeadlinesInput
+    inp = BskyHeadlinesInput(headlines=["x"])
+    assert "===== style-guide.md =====" in inp.docs
+    assert "===== gold-headlines.md =====" in inp.docs
+    assert "house-style.md" not in inp.docs.split("=====")[1::2]  # item format/mechanics not loaded
+
+
+def test_bsky_headlines_user_prompt_renders_docs_and_headlines():
+    from lib.prompts.bsky_headlines import BskyHeadlinesInput
+    cfg = get_prompt("bsky_headlines")
+    inp = BskyHeadlinesInput(headlines=["Nvidia H200 lands"])
+    u = cfg.user_prompt.format(**inp.model_dump())
+    assert "Nvidia H200 lands" in u and "Gold kickers, by technique" in u
+
+
+def test_bluesky_request_renders_docs():
+    from lib.steps.bluesky import _render_headlines_request
+    req = _render_headlines_request([("g", [{"post": {"record": {"text": "Nvidia H200 lands"}}}])])
+    assert "Gold kickers, by technique" in req["user_prompt"]

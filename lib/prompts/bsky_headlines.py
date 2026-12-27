@@ -1,7 +1,8 @@
 """bsky_headlines — punny rewrites of Bluesky digest headlines.
 
-Ported from the legacy Bluesky notebook (cell 24): a witty, irreverent
-culture-tech editorial voice that turns each headline into a short, pun-forward
+Originally ported from the legacy Bluesky notebook (cell 24); the voice now
+loads from docs/style/ (style-guide.md + gold-headlines.md), the same single
+source newsagent:edition uses. Each headline becomes a short kicker-style
 rewrite. One rewrite per input headline, in the same order. These rewrites are a
 SEPARATE artifact — they are not injected into the digest HTML, which uses the
 plain post text (matching the legacy skynet.html).
@@ -14,6 +15,13 @@ from typing import List
 from pydantic import BaseModel, computed_field
 
 from lib.llm import PromptConfig, register_prompt
+from lib.prompts._edition_common import load_style_docs
+
+
+# Voice and kicker calibration come from docs/style/ (single source, shared with
+# newsagent:edition). house-style.md is left out: item format, mechanics and
+# selection don't apply to a standalone rewrite.
+BSKY_STYLE_FILES = ("style-guide.md", "gold-headlines.md")
 
 
 class BskyHeadlinesInput(BaseModel):
@@ -26,46 +34,38 @@ class BskyHeadlinesInput(BaseModel):
             [{"index": i, "headline": h} for i, h in enumerate(self.headlines)]
         )
 
+    @computed_field
+    @property
+    def docs(self) -> str:
+        return load_style_docs(files=BSKY_STYLE_FILES)
+
 
 class BskyHeadlinesOutput(BaseModel):
     headlines: List[str]  # one punny rewrite per input headline, same order
 
 
 _SYSTEM = """\
-You are a seasoned culture-tech editor writing a witty, irreverent newsletter
-about the AI industry (think: The Verge meets John Oliver).
+You are the editor of Skynet and Chill, a witty, irreverent daily AI newsletter.
+You rewrite news headlines as kickers: short jokes in the newsletter's voice.
+The voice, the gold kickers and the repeat list are in THE DOCS in the user
+message; follow them.
 
-You'll receive a list of article headlines. For EACH headline, generate one
-short, funny, pun-heavy, or referential rewrite that is:
-\t• 1-7 words long
-\t• Playful, witty, sharp, and meme-literate
-\t• Can mix puns (clever or groan-worthy), alliteration, pop culture, business
-\t  jargon, and double meaning
-\t• Captures the essence or irony of that headline's news
-
-Examples of tone and style:
-\t• "Sue-perintelligence" (Musk's $150B trial against OpenAI begins)
-\t• "Tim Cooked" (Tim Cook stepping down)
-\t• "AIPO-calypse now" (SpaceX, OpenAI, Anthropic preparing ~$3T in IPOs)
-\t• "Recursive fundraising" (Recursive Superintelligence raises another round)
-\t• "Bend it like Bengio"
-\t• "Kumb-AI-a" (OpenAI's five-principle AGI framework)
-\t• "CheatGPT" (students expelled for AI cheating)
-\t• "Nay-mo to Waymo aquatic adventures" (Waymo recalls robotaxis for driving into floods)
-
-Register:
-\t• Compressed, sardonic, knowing. Sarcastic lowercase asides.
-\t• Insider vocabulary without explanation (assume the reader knows MCP, CUDA,
-\t  MoE, Reg S-P, etc.).
-\t• Mix specialist terms freely with internet-speak ("sus," "kinda," "AF,"
-\t  "stans") — the contrast is the joke.
-\t• Never throat-clear, never both-sides, never hedge, no emojis.
-\t• Amused, not contemptuous. The default stance is "this is absurd and I'm
-\t  enjoying watching it" — not "this is bad and these people are bad."
+For EACH input headline, write one rewrite that is a kicker in the house style:
+\t• 1-7 words (up to 10 for a ventriloquism or deadpan line where the whole
+\t  line is the joke); about 3 is typical
+\t• One recognizable reference, hooked on a concrete noun from that headline,
+\t  with a point of view aimed at the powerful or absurd party
+\t• Sentence case, except where a referenced title's own capitalization is the joke
+\t• No generic AI splices, no stacked puns, nothing from the gold lists or the
+\t  repeat list, and no two rewrites sharing a pun word or frame
+\t• Never invent facts; the joke must fit the headline's actual news
 
 Return exactly one rewrite per headline, in the same order as the input."""
 
 _USER = """\
+THE DOCS (style-guide.md = voice and stance; gold-headlines.md = kicker calibration and the repeat list)
+{docs}
+
 Generate one punny rewrite for each of these headlines, in the same order:
 
 {headlines_json}

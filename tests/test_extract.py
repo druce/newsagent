@@ -294,3 +294,53 @@ def test_short_headline_wins_when_url_also_has_a_long_dek():
 def test_flag_labels_are_dropped_from_headline():
     html = """<h3><a data-testid="flexcard-headline" href="https://www.wsj.com/tech/ai/google-blackstone-0e35"><div class="HeadlineTextBlock"><div><div class="FlagContainer" data-testid="content-tag"><span>EXCLUSIVE</span></div></div>Google and Blackstone to Create New AI Cloud Company</div></a></h3>"""
     assert _one(html, "https://www.wsj.com/tech/ai").title == "Google and Blackstone to Create New AI Cloud Company"
+
+
+# --- The Register: body in div.bodytext, sidebar <article> first -------------
+def _register_html(n_body_paras: int) -> str:
+    # Mirrors the 2026 theregister.com layout: a "TOP STORIES" <article>
+    # precedes the story, and the body is direct <p> children of div.bodytext
+    # interleaved with a floating READ MORE list and ad slots. trafilatura
+    # picks the sidebar; it is longer than a short story's body.
+    sidebar = "".join(
+        f"<li><a href='/s{i}'>Sidebar headline number {i} about chips and clouds</a>"
+        f"<p>Sidebar dek number {i} with some extra words to pad the length out</p></li>"
+        for i in range(25)
+    )
+    body = "".join(
+        f"<p>Register body paragraph {i} explains the encrypted inference story in detail.</p>"
+        + ("<div class='column google-ad widthFull'>Advertisement</div>" if i % 3 == 2 else "")
+        for i in range(n_body_paras)
+    )
+    return (
+        "<html><head><title>Token seller proposes encrypting AI prompts</title></head><body>"
+        f"<article><h2>TOP STORIES</h2><ul>{sidebar}</ul></article>"
+        "<main><article><h1>Token seller proposes encrypting AI prompts</h1>"
+        "<div id='body' class='bodytext large-12 small-12'>"
+        "<div class='column articlesByTag toplist'>READ MORE "
+        "<a href='/x'>Some other story entirely 2 hours ago</a></div>"
+        f"{body}</div></article></main></body></html>"
+    )
+
+
+def test_register_short_body_beats_longer_sidebar():
+    text = extract_article_text(_register_html(n_body_paras=6))
+    assert text.startswith("Register body paragraph 0")
+    assert "Register body paragraph 5" in text
+    assert "TOP STORIES" not in text
+    assert "READ MORE" not in text
+    assert "Advertisement" not in text
+
+
+def test_register_long_body_extracted():
+    text = extract_article_text(_register_html(n_body_paras=40))
+    assert "Register body paragraph 39" in text
+    assert "Sidebar headline" not in text
+
+
+def test_bodytext_fallback_ignores_tiny_bodytext():
+    from lib.fetch.extract import article_body_from_bodytext
+
+    html = "<html><body><div class='bodytext'><p>Too short.</p></div></body></html>"
+    assert article_body_from_bodytext(html) is None
+    assert article_body_from_bodytext("<html><body><p>none</p></body></html>") is None
