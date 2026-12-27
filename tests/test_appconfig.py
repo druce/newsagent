@@ -73,3 +73,29 @@ def test_malformed_section_seeds_raises(tmp_path):
     p.write_text("section_seeds: Nvidia\n")
     with pytest.raises(ValueError, match="section_seeds"):
         load_app_config(p)
+
+
+def test_curation_defaults(tmp_path):
+    from lib.appconfig import Curation
+    assert load_app_config(tmp_path / "nope.yaml").curation == Curation(1.5, 50, 50)
+    p = tmp_path / "config.yaml"
+    p.write_text("curation:\n  preselect: 40\n")
+    assert load_app_config(p).curation == Curation(1.5, 40, 50)
+
+
+def test_curation_loaded(tmp_path):
+    p = tmp_path / "config.yaml"
+    p.write_text("curation: {min_rating: 2, preselect: 60, max_items: 45}\n")
+    c = load_app_config(p).curation
+    assert (c.min_rating, c.preselect, c.max_items) == (2.0, 60, 45)
+
+
+@pytest.mark.parametrize("body", [
+    "[1, 2]", "{preslect: 60}", "{preselect: 0}", "{preselect: true}", "{preselect: 5.5}",
+    "{max_items: -1}", "{min_rating: high}", "{min_rating: true}", "{min_rating: .nan}",
+])
+def test_malformed_curation_raises(tmp_path, body):
+    p = tmp_path / "config.yaml"
+    p.write_text(f"curation: {body}\n")
+    with pytest.raises(ValueError, match="curation"):
+        load_app_config(p)

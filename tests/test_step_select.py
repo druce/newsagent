@@ -767,3 +767,12 @@ def test_apply_keep_list_drops_empty_section(tmp_db, tmp_path):
     apply_keep_list(state, [0, 1, 2], [0, 1, 3], tmp_path)
     assert set(state.clusters) == {"A"}
     assert {r["cat"] for r in state.newsletter_section_data} == {"A"}
+
+
+def test_default_k_comes_from_curation_config_for_editions(monkeypatch):
+    import lib.steps.select as sel
+    from lib.appconfig import AppConfig, Curation
+    monkeypatch.setattr(sel, "load_app_config",
+                        lambda: AppConfig(curation=Curation(preselect=42)))
+    assert sel._default_k("edition-2026-12-26-08-00-00") == 42
+    assert sel._default_k("2026-12-26-07-00-11") == 60

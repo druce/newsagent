@@ -242,6 +242,13 @@ def _section_seeds() -> list[str]:
     return list(load_app_config().section_seeds)
 
 
+def _default_k(session_id: str) -> int:
+    """MMR top-K when --k isn't given."""
+    if session_id.startswith(_EDITION_PREFIX):
+        return load_app_config().curation.preselect
+    return _DEFAULT_TOP_K
+
+
 def _render_consolidate_prompts(clusters: list[dict], section_seeds: list[str]):
     cfg = get_prompt("consolidate_cluster_names")
     validated = ConsolidateClusterNamesInput.model_validate(
@@ -711,8 +718,9 @@ def _write_select_report(
 @click.command()
 @click.option("--db", "db_path", default="newsletter_agent.db")
 @click.option("--session", "session_id", required=True)
-@click.option("--k", "top_k", default=_DEFAULT_TOP_K, type=int,
-              help="Global MMR top-K (number of items in the final newsletter)")
+@click.option("--k", "top_k", default=None, type=int,
+              help=f"Global MMR top-K (default {_DEFAULT_TOP_K}; curation.preselect in "
+                   "config.yaml for edition sessions)")
 @click.option("--lambda", "mmr_lambda", default=_MMR_LAMBDA, type=float)
 @click.option("--engine", default=None, help="Override LLM engine for classic mode")
 @click.option("--prepare-repechage", is_flag=True,
@@ -733,7 +741,7 @@ def _write_select_report(
 def cli(
     db_path: str,
     session_id: str,
-    top_k: int,
+    top_k: Optional[int],
     mmr_lambda: float,
     engine: Optional[str],
     prepare_repechage: bool,
@@ -744,6 +752,7 @@ def cli(
     repechage_batch_size: int,
     reassign_batch_size: int,
 ) -> None:
+    top_k = _default_k(session_id) if top_k is None else top_k
     prepare_flags = sum([prepare_repechage, prepare_consolidate, prepare_reassign])
     if prepare_flags > 1:
         raise click.UsageError(

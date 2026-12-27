@@ -54,3 +54,9 @@ section_seeds:
   - Health and Medicine
   - Education
   - Culture, Media and Social Trends
+
+# Choosing an edition's stories (/newsagent:edition).
+curation:
+  min_rating: 1.5   # round 1 hides unchecked stories rated below this
+  preselect: 50     # stories pre-checked in round 1 (select's MMR k for editions)
+  max_items: 50     # most stories in the finished issue
