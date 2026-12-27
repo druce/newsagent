@@ -5,7 +5,8 @@ description: Assemble section drafts into a whole newsletter, run a whole-newsle
 
 # newsagent:rewrite
 
-Step 11 of /newsagent:pipeline. Two execution paths.
+Runs after `draft`, only in `/newsagent:pipeline full` or by hand: the daily issue is written by
+`newsagent:edition`. Two execution paths.
 
 ## Interactive mode — orchestrator-driven critic loop
 

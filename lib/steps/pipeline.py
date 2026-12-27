@@ -1,7 +1,8 @@
 """newsagent:pipeline — non-interactive newsletter orchestrator (cron / CI).
 
-Sequences all 14 pipeline steps in order, supports resume/from/only flags,
-and forwards engine overrides to the appropriate steps. Use this entry point
+Sequences the pipeline steps in order, start through select, supports resume/from/only
+flags, and forwards engine overrides to the appropriate steps. draft, rewrite and send
+(the all-machine newsletter, emailed) run only with --full, or with --from one of them. Use this entry point
 when you cannot drive parent-Claude Agent dispatch (cron, CI, headless
 scripts). Requires --engine to avoid the subagent engine (which calls
 claude -p and is not covered by the Max plan).
@@ -11,7 +12,7 @@ For interactive use from a parent Claude Code session, invoke /newsagent:pipelin
 pattern across all LLM steps without using claude -p.
 
 CLI: python -m lib.steps.pipeline [--db ...] [--session SID] [--sources sources.yaml]
-         [--from STEP] [--only STEP] [--resume SID]
+         [--from STEP] [--only STEP] [--resume SID] [--full]
          [--max-edits N] [--parallelism N] [--engine ENGINE]
          [--no-email] [--no-summary]
 """
@@ -21,7 +22,7 @@ import sys
 
 import click
 
-from lib.state import NewsletterAgentState, WORKFLOW_STEPS
+from lib.state import NewsletterAgentState, OPTIONAL_STEPS, PIPELINE_END, WORKFLOW_STEPS
 
 # ---------------------------------------------------------------------------
 # Step CLI registry
@@ -114,9 +115,12 @@ def _build_args(
 @click.option("--resume", "resume_sid", default=None,
               help="Resume an existing session from its first incomplete step")
 @click.option("--from", "from_step", default=None,
-              help="Start from this step (and all subsequent steps)")
+              help="Start from this step and run to the end: select, or send with "
+                   "--full or when STEP is draft, rewrite or send")
 @click.option("--only", "only_step", default=None,
               help="Run only this single step")
+@click.option("--full", is_flag=True,
+              help="Go on past select: draft, rewrite and send (emails the newsletter)")
 @click.option("--max-edits", default=2, type=int,
               help="Max critic-optimizer iterations for draft/rewrite (default 2)")
 @click.option("--parallelism", default=4, type=int,
@@ -124,8 +128,8 @@ def _build_args(
 @click.option("--engine", default=None,
               help="Override LLM engine for all prompt steps")
 @click.option("--no-email", "no_email", is_flag=True,
-              help="Skip the Gmail send at the end of rewrite and send "
-                   "(email is on by default; requires GMAIL_USER/GMAIL_PASSWORD)")
+              help="With --full: skip the newsletter email from rewrite and send "
+                   "(rate's digest email is separate; email is on by default; requires GMAIL_USER/GMAIL_PASSWORD)")
 @click.option("--no-summary", "no_summary", is_flag=True,
               help="Skip writing runs/<SID>/summary.md")
 @click.option("--cached-pages", "cached_pages", is_flag=True,
@@ -140,6 +144,7 @@ def cli(
     resume_sid: str | None,
     from_step: str | None,
     only_step: str | None,
+    full: bool,
     max_edits: int,
     parallelism: int,
     engine: str | None,
@@ -147,7 +152,7 @@ def cli(
     no_summary: bool,
     cached_pages: bool,
 ) -> None:
-    """Non-interactive newsletter orchestrator (cron / CI). Sequences all 14 pipeline steps."""
+    """Non-interactive newsletter orchestrator (cron / CI): start through select, or send with --full."""
 
     # ---- Resolve session ----
     if resume_sid:
@@ -158,6 +163,11 @@ def cli(
         session_id = None  # will be set below when start is in the plan
 
     # ---- Determine step plan ----
+    def from_here(step: str) -> list[str]:
+        """`step` through select, or through send when asked for or already past select."""
+        to_end = full or step in OPTIONAL_STEPS
+        return [s for s in _STEP_IDS[_STEP_IDS.index(step):] if to_end or s not in OPTIONAL_STEPS]
+
     if only_step:
         if only_step not in _STEP_IDS:
             raise click.ClickException(f"Unknown step: {only_step}")
@@ -165,20 +175,21 @@ def cli(
     elif from_step:
         if from_step not in _STEP_IDS:
             raise click.ClickException(f"Unknown step: {from_step}")
-        plan = _STEP_IDS[_STEP_IDS.index(from_step):]
+        plan = from_here(from_step)
     elif resume_sid:
         state = NewsletterAgentState(
             session_id=resume_sid, db_path=db_path
         ).load_latest_from_db()
         if state is None:
             raise click.ClickException(f"No state for session {resume_sid}")
-        current = state.get_current_step()
+        current = state.get_current_step(full=full)
         if current is None:
-            click.echo("All steps complete.")
+            click.echo(f"This run finished at {PIPELINE_END}. Nothing to resume; add --full to go on "
+                       "to draft, rewrite and send." if state.ended_at_select() else "All steps complete.")
             return
-        plan = _STEP_IDS[_STEP_IDS.index(current):]
+        plan = from_here(current)
     else:
-        plan = list(_STEP_IDS)
+        plan = from_here(_STEP_IDS[0])
 
     # ---- Ensure we have a session id ----
     if session_id is None:

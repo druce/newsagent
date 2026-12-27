@@ -103,3 +103,30 @@ def test_write_summary_writes_file(tmp_db, tmp_path, monkeypatch):
     content = p.read_text()
     assert "write-sess" in content
     assert "Step" in content
+
+
+def _summary_through(tmp_db, *extra, error=None):
+    from lib.run_summary import generate_summary
+    from lib.state import WORKFLOW_STEPS
+    init_db(tmp_db)
+    state = NewsletterAgentState(session_id="s", db_path=tmp_db)
+    for sid in [s for s, *_ in WORKFLOW_STEPS][:11] + list(extra):
+        state.complete_step(sid)
+    if error:
+        state.error_step(error, "boom")
+    state.save_checkpoint("select")
+    return generate_summary("s", db_path=tmp_db)
+
+
+def test_summary_of_a_run_that_ended_at_select(tmp_db, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    text = _summary_through(tmp_db)
+    assert "**Status:** finished at select" in text
+    assert "| draft | not run |" in text and "| send | not run |" in text
+    assert "not_started" not in text and "not yet generated" not in text
+
+
+def test_summary_of_a_full_and_a_failed_run(tmp_db, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert "**Status:** complete" in _summary_through(tmp_db, "draft", "rewrite", "send")
+    assert "**Status:** error in draft" in _summary_through(tmp_db, error="draft")

@@ -1,6 +1,6 @@
 """Share-to-Bluesky daemon: local enqueue server + queue-draining worker.
 
-Run alongside an open `out/latest.html`: clicking the butterfly link on a row
+Run alongside an open `out/latest_short.html`: clicking the butterfly link on a row
 hits this process's HTTP server, which queues the item; the worker loop posts
 the next pending item to Bluesky as a link-preview card every `--interval`
 seconds.

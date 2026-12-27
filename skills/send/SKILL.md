@@ -5,7 +5,8 @@ description: Render the session's newsletter as styled HTML, write to out/YYYY-M
 
 # newsagent:send
 
-Step 13 (final) of `/newsagent:pipeline`. Also invoked automatically at the end of
+Last step of `/newsagent:pipeline full`. The daily run ends at `select` and never gets here, so
+`out/latest.html` is only as fresh as the last `full` run. Also invoked automatically at the end of
 `newsagent:rewrite` so every successful rewrite delivers the newsletter.
 
 `send` never stamps `published_at`: the operator's `out/latest.html` is just their

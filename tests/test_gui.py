@@ -44,7 +44,7 @@ def test_overview_statuses_and_header(tmp_db, tmp_path):
     _seed(tmp_db, through="rate")
     ov = session_overview(tmp_db, SID, runs_root=tmp_path)
     assert [s["id"] for s in ov["steps"]][:3] == ["start", "gather", "filter"]
-    assert ov["n_complete"] == 9 and ov["n_steps"] == 14
+    assert ov["n_complete"] == 9 and ov["n_steps"] == 11
     assert ov["through"] == "rate" and ov["next"] == "cluster"
     assert ov["status"] == "in_progress" and ov["running"] is None
     rate = next(s for s in ov["steps"] if s["id"] == "rate")
@@ -70,6 +70,20 @@ def test_overview_complete_and_unknown(tmp_db, tmp_path):
         session_overview(tmp_db, "nope", runs_root=tmp_path)
     with pytest.raises(GuiError):
         session_overview(tmp_db, "../etc", runs_root=tmp_path)
+
+
+def test_overview_of_a_run_that_ended_at_select(tmp_db, tmp_path):
+    _seed(tmp_db, through="select")
+    ov = session_overview(tmp_db, SID, runs_root=tmp_path)
+    assert ov["status"] == "complete" and ov["next"] is None and ov["through"] == "select"
+    assert (ov["n_complete"], ov["n_steps"], len(ov["steps"])) == (11, 11, 14)
+    assert [s["id"] for s in ov["steps"] if s["optional"]] == ["draft", "rewrite", "send"]
+    # draft running by hand: all 14 count again
+    (tmp_path / SID).mkdir()
+    (tmp_path / SID / "draft.running").write_text(f"{os.getpid()}\n")
+    ov = session_overview(tmp_db, SID, runs_root=tmp_path)
+    assert ov["status"] == "in_progress" and ov["running"] == "draft" and ov["n_steps"] == 14
+    assert not any(s["optional"] for s in ov["steps"])
 
 
 def test_loop_detail(tmp_path):

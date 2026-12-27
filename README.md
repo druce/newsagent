@@ -12,17 +12,16 @@ Gathers headlines from ~18 sources, filters by AI-relevance via LLM, downloads +
 
 ## Daily publishing workflow
 
-1. **`/newsagent:pipeline`** — runs the 14-step pipeline, from scraping to a machine-written
-   newsletter. Run it from a Claude Code session: it dispatches parallel Agents for the LLM steps.
-   Its outputs:
+1. **`/newsagent:pipeline`** — gathers, filters, summarizes, rates and clusters the day's stories,
+   then stops after `select`. Run it from a Claude Code session: it dispatches parallel Agents for
+   the LLM steps. Its outputs:
    - every rated article goes into the `published_articles` table, with the MMR picks marked
      `selected=1` (the input to step 2)
-   - `out/latest_short.html`: the rated-bullet digest, written by `rate`
-   - `out/latest.html`: the fully AI-written issue, written by `send`
+   - `out/latest_short.html`: the rated-bullet digest, written and emailed by `rate`. Also stamped
+     `out/<stamp>_short.html`, where `<stamp>` is the session start time, `YYYY-MM-DD-HHMMSS`.
 
-   Both are also stamped `out/<stamp>_short.html` and `out/<stamp>.html`, where `<stamp>` is the
-   session start time, `YYYY-MM-DD-HHMMSS`. Run it as often as you like (e.g. morning and evening).
-   Details under *How to run*.
+   Run it as often as you like (e.g. morning and evening). `/newsagent:pipeline full` goes on to
+   write an all-machine newsletter (`out/latest.html`) and email it. Details under *How to run*.
 
 2. **Curate** — `.venv/bin/python -m lib.steps.curate` opens http://127.0.0.1:8766/, a page over
    `published_articles` for every session since noon yesterday (unselected stories rated 1 or below
@@ -81,8 +80,8 @@ The older Bluesky-based roundup (🦋 share → `/newsagent:bluesky` → `/newsa
 | `newsagent:select` | LLM noise mining → cluster-name consolidation → reassignment → global MMR top-K (default 60). Writes `published_articles`. |
 | `newsagent:draft` | Parallel section drafters; each runs a critic-optimizer loop. |
 | `newsagent:rewrite` | Whole-newsletter critic-optimizer + title generation. |
-| `newsagent:send` | Render HTML, write `out/<stamp>.html` + `out/latest.html`, email via Gmail. |
-| `newsagent:pipeline` | Top-level orchestrator for the 14 steps above. |
+| `newsagent:send` | Render HTML, write `out/<stamp>.html` + `out/latest.html`, email via Gmail. Like `draft` and `rewrite`, runs only in `pipeline full` or by hand. |
+| `newsagent:pipeline` | Top-level orchestrator for the steps above, through `select`; `full` goes on through `send`. |
 | `newsagent:edition` | House-style issue draft: pick stories (round 1), agents write and edit, final pick (round 2) → `out/editions/<stamp>/` → beehiiv draft. |
 | `newsagent:finalize` | `finalize edition`: import `out/latest-edition.md` into beehiiv. No argument: run `bluesky` then `beehiiv`. Chrome/beehiiv-login pre-flight first; never falls back to a headless browser. |
 | `newsagent:cut` | Propose cuts from the live beehiiv draft (house-style §5, target 50 items). Read-only. |
@@ -169,7 +168,8 @@ two modes:
 ### A. End-to-end
 
 ```bash
-/newsagent:pipeline                      # fresh run (interactive)
+/newsagent:pipeline                      # fresh run (interactive), start through select
+/newsagent:pipeline full                 # … through send: also writes and emails the all-machine newsletter
 /newsagent:pipeline --resume SID         # pick up from the first incomplete step
 /newsagent:pipeline --from cluster --session SID
 ```
@@ -181,15 +181,16 @@ The Python orchestrator runs classic mode:
 .venv/bin/python -m lib.steps.pipeline --resume SID
 .venv/bin/python -m lib.steps.pipeline --only rate --session SID
 .venv/bin/python -m lib.steps.pipeline --engine openrouter:google/gemini-2.5-flash
-# --no-email      skip the Gmail sends
+# --full          go on past select: draft, rewrite, send (the emailed newsletter)
+# --no-email      with --full, skip the newsletter email
 # --no-summary    skip writing runs/<SID>/summary.md
 # --cached-pages  read html sources from runs/<SID>/pages/ during gather
 ```
 
 When a run finishes you get:
-- `out/<YYYY-MM-DD-HHMMSS>.html` — final newsletter, plus `out/latest.html` symlink.
-  The time is the session's start time, so two runs on the same day don't collide.
 - `out/<YYYY-MM-DD-HHMMSS>_short.html` + `out/latest_short.html` — the rated digest.
+  The time is the session's start time, so two runs on the same day don't collide.
+- With `full` only: `out/<YYYY-MM-DD-HHMMSS>.html` + `out/latest.html` — the all-machine newsletter.
 - `published_articles` rows for every rated article (picks marked `selected=1`).
 - `runs/<SID>/summary.md` — human-readable run report (`.venv/bin/python -m lib.run_summary --session SID`).
 - `runs/<SID>/*.json` and `runs/<SID>/<step>.log` — per-step artifacts and logs.
@@ -214,6 +215,7 @@ Useful when developing, debugging, or wanting to inspect state between steps.
 .venv/bin/python -m lib.steps.rate --session demo-1
 .venv/bin/python -m lib.steps.cluster --session demo-1
 .venv/bin/python -m lib.steps.select --session demo-1 --k 60
+# optional: the all-machine newsletter (out/latest.html), emailed
 .venv/bin/python -m lib.steps.draft --session demo-1 --max-edits 2 --parallelism 4
 .venv/bin/python -m lib.steps.rewrite --session demo-1 --max-edits 2
 .venv/bin/python -m lib.steps.send --session demo-1
@@ -258,7 +260,7 @@ from crossdedupe's "already published" set — your picks are the record of what
 
 ### Pick stories and draft the issue (`/newsagent:edition`)
 
-`/newsagent:edition` drafts the issue in house style from the stories you pick, using the same steps that build `out/latest.html`:
+`/newsagent:edition` drafts the issue in house style from the stories you pick, using the pipeline's own `cluster` and `select` steps:
 1. `edition --prepare` builds a synthetic `edition-<stamp>` session from every rated
    story since noon yesterday that no earlier edition ran (re-embedding each story's title + article text).
 2. The real `cluster` and `select` steps run on it, and global MMR
@@ -327,7 +329,7 @@ Requires the same Chrome + beehiiv login as `beehiiv`. See
 
 ### Watch a run in the pipeline GUI (`/newsagent:gui`)
 
-A local read-only page showing a session's 14 steps as a live diagram: status, metric
+A local read-only page showing a session's steps as a live diagram: status, metric
 line and duration on each node, with draft → rewrite drawn as the critic loop. Click a
 node for **Doc** (its SKILL.md), **Code** (step module + prompts), **Log** and **State**
 (the step's checkpoint as a sortable table, plus `runs/<SID>/<step>.json`). The bottom
@@ -350,7 +352,7 @@ tools/claude-gui.sh                                  # connected Claude Code ses
 ### Bluesky tools
 
 The older roundup used Bluesky as a CMS for staging posts:
-🦋-share stories from `out/latest.html` / `out/latest_short.html`, then `/newsagent:bluesky`
+🦋-share stories from `out/latest_short.html`, then `/newsagent:bluesky`
 harvests the [druce.ai feed](https://bsky.app/profile/druce.ai) and `/newsagent:beehiiv`
 imports the digest into beehiiv. `/newsagent:finalize` (no argument) runs those last two back
 to back and stops without touching beehiiv when there are no new posts.
@@ -370,7 +372,7 @@ artifact, `runs/bsky-<handle>/titles.json`.
 
 #### Share newsletter items to Bluesky (🦋 queue + auto-poster)
 
-Each item row in `out/latest.html` and `out/latest_short.html` has a 🦋 link. Run the
+Each item row in `out/latest_short.html` (and in `out/latest.html`, after a `full` run) has a 🦋 link. Run the
 daemon, open the **local `file://` copy**, and click 🦋 on any story — its title + URL are
 queued and posted to your Bluesky as a link-preview card (post text = the title, card =
 the URL).
@@ -442,15 +444,15 @@ are not retried). Independent of the 🦋 queue.
 Output:
 ```
 Session:  2026-05-18-091533
-Progress: 64.3% (9/14 steps)
+Progress: 81.8% (9/11 steps)
 Next:     cluster
 Headlines: 412
 Clusters:  0
 Sections:  0
 
 WORKFLOW
-Progress: 64.3% (9/14 complete)
-Next Step: Step 10: Cluster Topics
+Progress: 81.8% (9/11 complete)
+Next Step: Step 9: Cluster Topics
 ...
 ```
 
@@ -490,7 +492,7 @@ Shows side-by-side metrics and URL overlap (Jaccard).
 # Clear error markers and print the next step to invoke
 .venv/bin/python -m lib.steps.recover demo-1
 
-# Re-enter the pipeline from the first incomplete step
+# Re-enter the pipeline from the first incomplete step (a run that ended at select is finished)
 /newsagent:pipeline --resume demo-1
 ```
 
@@ -532,10 +534,11 @@ rebuilds `published_articles` from past `select` checkpoints.
 ## Pipeline reference
 
 ```
-start → gather → filter → download → dedupe → summarize → crossdedupe → coverage → rate → cluster → select → draft → rewrite → send
+start → gather → filter → download → dedupe → summarize → crossdedupe → coverage → rate → cluster → select
 ```
 
-Then, outside the session pipeline: curate → edition → finalize edition → (human edit) → fix.
+With `full`: `… → draft → rewrite → send`. Then, outside the session pipeline:
+edition → finalize edition → (human edit) → check → fix → send in beehiiv → sync-sent.
 
 ---
 

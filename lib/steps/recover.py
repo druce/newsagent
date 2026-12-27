@@ -5,7 +5,7 @@ import sys
 
 import click
 
-from lib.state import NewsletterAgentState
+from lib.state import NewsletterAgentState, PIPELINE_END
 
 
 @click.command()
@@ -23,14 +23,15 @@ def cli(session_id: str, db_path: str, no_clear: bool) -> None:
         cleared = state.get_failed_steps()
         if cleared:
             state.clear_errors()
-            state.save_checkpoint(state.get_current_step() or "start")
+            state.save_checkpoint(state.checkpoint_name())
 
     cur = state.get_current_step()
     click.echo(f"Session: {session_id}")
     if cleared:
         click.echo(f"Cleared {len(cleared)} error step(s): {', '.join(cleared)}")
     if cur is None:
-        click.echo("All steps complete. Nothing to resume.")
+        what = f"Complete: finished at {PIPELINE_END}." if state.ended_at_select() else "All steps complete."
+        click.echo(f"{what} Nothing to resume.")
         return
     click.echo(f"Next step: {cur}")
     click.echo(f"To continue: python -m lib.steps.{cur} --db {db_path} --session {session_id}")

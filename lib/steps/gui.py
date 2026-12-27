@@ -1,6 +1,6 @@
 """Pipeline GUI: live workflow diagram + chat/controls into a Claude Code session.
 
-Three panes: the 14-step workflow diagram (with the draft/rewrite critic loop),
+Three panes: the workflow diagram (with the draft/rewrite critic loop),
 a chat pane, and an output/log pane. Each node opens a pop-up with Doc / Code /
 Log / State tabs. The page polls JSON every 2 s.
 
@@ -46,6 +46,7 @@ from lib.gui import (REPO_ROOT, GuiError, artifact_file, list_sessions, session_
                      step_artifacts, step_code, step_doc, step_log, step_output,
                      step_state)
 from lib.gui_bridge import Hub
+from lib.state import OPTIONAL_STEPS
 from lib.steplog import running_marker
 
 _DEFAULT_PORT = 8767
@@ -64,9 +65,10 @@ def command_content(action: str, sid: str, step: str | None) -> tuple[str, str]:
                 "it says to). Run only this one step. When it finishes, call the reply "
                 "tool with a one- or two-line result.")
     if action == "run_all":
+        full = " full" if step in OPTIONAL_STEPS else ""
         return ("▶▶ Run all",
                 f"The user pressed ▶▶ Run all in the pipeline GUI. Resume session {sid} "
-                f"to the end by invoking the newsagent:pipeline skill with `--resume {sid}`. "
+                f"to the end by invoking the newsagent:pipeline skill with `--resume {sid}{full}`. "
                 "Call the reply tool with a short status after each step completes and "
                 "when the run finishes or stops on an error.")
     if action == "stop":

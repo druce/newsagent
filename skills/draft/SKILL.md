@@ -5,7 +5,8 @@ description: Draft markdown newsletter sections in parallel with a critic-optimi
 
 # newsagent:draft
 
-Step 10 of /newsagent:pipeline. Two execution paths.
+Runs after `select`, only in `/newsagent:pipeline full` or by hand: the daily issue is written by
+`newsagent:edition`. Two execution paths.
 
 ## Interactive mode — Opus subagent dispatch
 

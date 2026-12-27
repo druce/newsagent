@@ -17,7 +17,7 @@ from typing import Any
 
 import markdown as _markdown
 
-from lib.state import WORKFLOW_STEPS
+from lib.state import WORKFLOW_STEPS, counted_steps
 from lib.steplog import log_path, running_marker
 
 STEP_IDS = [s[0] for s in WORKFLOW_STEPS]
@@ -204,16 +204,20 @@ def session_overview(db_path: str, sid: str, runs_root: Path | str = "runs") -> 
         })
         if end is not None:
             prev_end = end
-    n_complete = sum(1 for s in steps if s["status"] == "complete")
-    through = None
+    counted_ids = set(counted_steps({s["id"]: s["status"] for s in steps}))
     for s in steps:
+        s["optional"] = s["id"] not in counted_ids  # not run, and not needed to finish
+    counted = [s for s in steps if not s["optional"]]
+    n_complete = sum(1 for s in counted if s["status"] == "complete")
+    through = None
+    for s in counted:
         if s["status"] != "complete":
             break
         through = s["id"]
     running = next((s["id"] for s in steps if s["status"] == "running"), None)
     errors = [s["id"] for s in steps if s["status"] == "error"]
-    next_ready = next((s["id"] for s in steps if s["status"] != "complete"), None)
-    if n_complete == len(steps):
+    next_ready = next((s["id"] for s in counted if s["status"] != "complete"), None)
+    if n_complete == len(counted):
         overall = "complete"
     elif errors:
         overall = "error"
@@ -226,7 +230,7 @@ def session_overview(db_path: str, sid: str, runs_root: Path | str = "runs") -> 
         "started": session_start(sid),
         "status": overall,
         "n_complete": n_complete,
-        "n_steps": len(steps),
+        "n_steps": len(counted),
         "through": through,
         "running": running,
         "next": next_ready,

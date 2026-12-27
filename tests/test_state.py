@@ -1,7 +1,7 @@
 import sqlite3
 from lib.db import init_db
 from lib.state import (
-    NewsletterAgentState, StepStatus, WORKFLOW_STEPS,
+    NewsletterAgentState, OPTIONAL_STEPS, PIPELINE_END, StepStatus, WORKFLOW_STEPS,
 )
 
 
@@ -38,8 +38,59 @@ def test_progress_percentage(tmp_db):
     state = NewsletterAgentState(session_id="s1", db_path=tmp_db)
     assert state.get_progress_percentage() == 0.0
     state.complete_step("start")
-    n = len(state.steps)
-    assert state.get_progress_percentage() == (1 / n) * 100
+    # 11 steps count: draft, rewrite and send only count once one of them was started
+    assert state.get_progress_percentage() == (1 / 11) * 100
+
+
+THROUGH_SELECT = [s for s, *_ in WORKFLOW_STEPS][:11]
+
+
+def _ended_at_select(db):
+    init_db(db)
+    state = NewsletterAgentState(session_id="s1", db_path=db)
+    for s in THROUGH_SELECT:
+        state.complete_step(s)
+    return state
+
+
+def test_run_that_ended_at_select_is_finished(tmp_db):
+    assert THROUGH_SELECT[-1] == PIPELINE_END == "select"
+    assert OPTIONAL_STEPS == ("draft", "rewrite", "send")
+    state = _ended_at_select(tmp_db)
+    assert state.get_current_step() is None
+    assert state.all_complete() and state.ended_at_select()
+    assert state.get_progress_percentage() == 100
+    assert state.checkpoint_name() == "select"
+    wf = state.get_status()["workflow"]
+    assert (wf["completed_steps"], wf["total_steps"], wf["workflow_complete"]) == (11, 11, True)
+    assert "finished at select" in state.get_workflow_status_report().lower()
+
+
+def test_full_run_goes_on_past_select(tmp_db):
+    state = _ended_at_select(tmp_db)
+    assert state.get_current_step(full=True) == "draft"
+    state.start_step("draft")
+    assert state.get_current_step() == "draft"
+    assert not state.all_complete() and not state.ended_at_select()
+    assert state.get_status()["workflow"]["total_steps"] == 14
+    state.error_step("draft", "boom")
+    assert state.get_current_step() == "draft"
+    for s in OPTIONAL_STEPS:
+        state.complete_step(s)
+    assert state.all_complete() and not state.ended_at_select()
+    assert state.get_current_step(full=True) is None
+
+
+def test_failed_select_is_not_finished(tmp_db):
+    state = _ended_at_select(tmp_db)
+    state.error_step("select", "boom")
+    assert state.get_current_step() == "select"
+    assert not state.all_complete() and not state.ended_at_select()
+
+
+def test_checkpoint_name_of_a_new_session_is_start(tmp_db):
+    init_db(tmp_db)
+    assert NewsletterAgentState(session_id="s1", db_path=tmp_db).checkpoint_name() == "start"
 
 
 def test_clear_errors(tmp_db):

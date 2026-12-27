@@ -8,7 +8,7 @@ import sys
 
 import click
 
-from lib.state import NewsletterAgentState
+from lib.state import NewsletterAgentState, PIPELINE_END
 
 
 @click.command()
@@ -38,7 +38,8 @@ def cli(db_path: str, session_id: str | None) -> None:
         f"({status['workflow']['completed_steps']}/{status['workflow']['total_steps']} steps)"
     )
     cur = status["workflow"]["current_step"]
-    click.echo(f"Next:     {cur if cur else '(all complete)'}")
+    done = f"(finished at {PIPELINE_END})" if loaded.ended_at_select() else "(all complete)"
+    click.echo(f"Next:     {cur or done}")
     click.echo(f"Headlines: {status['headlines']['total']}")
     click.echo(f"Clusters:  {status['topics']['cluster_topics']}")
     click.echo(f"Sections:  {status['processing']['newsletter_sections']}")

@@ -53,6 +53,7 @@ svg.wires{position:absolute;inset:0;width:560px;height:1316px;overflow:visible}
 .node.not_started{border:2px dashed var(--line)}
 .node.not_started .n{color:var(--muted)}
 .node.sel{outline:3px solid var(--ink);outline-offset:3px}
+.node.optional{opacity:.6}
 .node.next .tt{color:var(--ink);font-weight:600}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 .running .ic{animation:pulse 1.4s infinite}
@@ -291,7 +292,7 @@ function renderHeader() {
     }
   }
   $("sub").innerHTML = parts.join("");
-  $("prog").innerHTML = ov.steps.map(s => `<i class="${s.status}" title="${esc(s.name)}"></i>`).join("");
+  $("prog").innerHTML = ov.steps.filter(s => !s.optional).map(s => `<i class="${s.status}" title="${esc(s.name)}"></i>`).join("");
   $("runnext").textContent = "▶ Run next" + (ov.next ? " · " + stepName(ov.next) : "");
 }
 
@@ -300,9 +301,9 @@ function renderNodes() {
   $("nodes").innerHTML = ov.steps.filter(s => POS[s.id]).map(s => {
     const [x, y, w] = POS[s.id], n = stepNo(s.id);
     const msg = s.status === "error" ? s.error_message : s.status_message;
-    const when = s.status === "running" ? "running" : (s.id === ov.next ? "ready next" :
+    const when = s.optional ? "optional" : s.status === "running" ? "running" : (s.id === ov.next ? "ready next" :
       [hhmm(s.started_at), dur(s.duration_s)].filter(Boolean).join(" · "));
-    return `<button class="node ${s.status}${sel===s.id?" sel":""}${s.id===ov.next?" next":""}" style="left:${x}px;top:${y}px;width:${w}px" data-step="${s.id}" title="${esc(s.name + " — " + (msg || s.description))}">
+    return `<button class="node ${s.status}${s.optional?" optional":""}${sel===s.id?" sel":""}${s.id===ov.next?" next":""}" style="left:${x}px;top:${y}px;width:${w}px" data-step="${s.id}" title="${esc(s.name + " — " + (msg || s.description))}">
       <div class="n"><span>${n} ${esc(SHORT[s.id] || s.name)}</span><span class="ic">${ICON[s.status]||"○"}</span></div>
       <div class="m"><span class="mm">${esc(msg || s.description)}</span><span class="tt">${esc(when)}</span></div></button>`;
   }).join("");

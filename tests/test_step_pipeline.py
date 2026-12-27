@@ -33,11 +33,11 @@ def _make_mock_clis() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Test 1: Default run invokes all 12 steps in order
+# Test 1: --full invokes all 14 steps in order
 # ---------------------------------------------------------------------------
 
-def test_run_all_steps_in_order(tmp_db, tmp_path, monkeypatch, sample_sources_yaml):
-    """Running with --session + --sources calls all 12 step CLIs in workflow order."""
+def test_run_full_all_steps_in_order(tmp_db, tmp_path, monkeypatch, sample_sources_yaml):
+    """--full calls all 14 step CLIs in workflow order."""
     monkeypatch.chdir(tmp_path)
     init_db(tmp_db)
 
@@ -56,12 +56,13 @@ def test_run_all_steps_in_order(tmp_db, tmp_path, monkeypatch, sample_sources_ya
             "--db", tmp_db,
             "--session", "sess-all",
             "--sources", sample_sources_yaml,
+            "--full",
             "--no-summary",
         ])
 
     assert result.exit_code == 0, result.output
 
-    # All 12 steps called
+    # All 14 steps called
     for step_id in _ALL_STEP_IDS:
         mock_clis[step_id].main.assert_called_once()
 
@@ -110,11 +111,11 @@ def test_run_only_single_step(tmp_db, tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Test 3: --from cluster runs cluster and all subsequent steps
+# Test 3: --from cluster runs cluster and select, and stops there
 # ---------------------------------------------------------------------------
 
 def test_run_from_step(tmp_db, tmp_path, monkeypatch):
-    """--from cluster runs cluster, select, draft, rewrite, send (5 steps)."""
+    """--from cluster runs cluster and select; the run ends there."""
     monkeypatch.chdir(tmp_path)
     init_db(tmp_db)
 
@@ -136,8 +137,9 @@ def test_run_from_step(tmp_db, tmp_path, monkeypatch):
 
     assert result.exit_code == 0, result.output
 
-    expected_called = ["cluster", "select", "draft", "rewrite", "send"]
-    expected_skipped = ["start", "gather", "filter", "download", "summarize", "rate"]
+    expected_called = ["cluster", "select"]
+    expected_skipped = ["start", "gather", "filter", "download", "summarize", "rate",
+                        "draft", "rewrite", "send"]
 
     for step_id in expected_called:
         mock_clis[step_id].main.assert_called_once()
@@ -172,6 +174,7 @@ def test_run_engine_forwarded_to_llm_steps_only(tmp_db, tmp_path, monkeypatch, s
             "--session", "sess-eng",
             "--sources", sample_sources_yaml,
             "--engine", engine,
+            "--full",
             "--no-summary",
         ])
 
@@ -269,3 +272,65 @@ def test_coverage_step_between_crossdedupe_and_rate():
     ids = [sid for sid, *_ in WORKFLOW_STEPS]
     assert "coverage" in ids
     assert ids.index("crossdedupe") < ids.index("coverage") < ids.index("rate")
+
+
+# ---------------------------------------------------------------------------
+# The run ends at select unless --full, or --from a later step
+# ---------------------------------------------------------------------------
+
+THROUGH_SELECT = _ALL_STEP_IDS[:_ALL_STEP_IDS.index("select") + 1]
+
+
+def _run(tmp_db, tmp_path, monkeypatch, *args, done=(), started=()):
+    """Run the CLI with fake steps; (result, ids of the steps it called)."""
+    monkeypatch.chdir(tmp_path)
+    init_db(tmp_db)
+    state = NewsletterAgentState(session_id="s", db_path=tmp_db)
+    for sid in done:
+        state.complete_step(sid)
+    for sid in started:
+        state.start_step(sid)
+    state.save_checkpoint("start")
+    from lib.steps.pipeline import cli as run_cli
+    mocks = _make_mock_clis()
+    with patch("lib.steps.pipeline._STEP_CLIS", mocks):
+        res = CliRunner().invoke(run_cli, ["--db", tmp_db, "--no-summary", *args])
+    return res, [sid for sid in _ALL_STEP_IDS if mocks[sid].main.called]
+
+
+def test_default_run_ends_at_select(tmp_db, tmp_path, monkeypatch, sample_sources_yaml):
+    res, called = _run(tmp_db, tmp_path, monkeypatch, "--session", "s", "--sources", sample_sources_yaml)
+    assert res.exit_code == 0, res.output
+    assert called == THROUGH_SELECT
+
+
+def test_from_a_later_step_runs_to_the_end(tmp_db, tmp_path, monkeypatch):
+    for step, want in (("draft", ["draft", "rewrite", "send"]), ("send", ["send"])):
+        res, called = _run(tmp_db, tmp_path, monkeypatch, "--session", "s", "--from", step)
+        assert res.exit_code == 0 and called == want
+
+
+def test_from_with_full_runs_to_the_end(tmp_db, tmp_path, monkeypatch):
+    _, called = _run(tmp_db, tmp_path, monkeypatch, "--session", "s", "--from", "select", "--full")
+    assert called == ["select", "draft", "rewrite", "send"]
+
+
+def test_resume_does_not_go_on_to_draft(tmp_db, tmp_path, monkeypatch):
+    res, called = _run(tmp_db, tmp_path, monkeypatch, "--resume", "s", done=THROUGH_SELECT)
+    assert res.exit_code == 0 and called == []
+    assert "finished at select" in res.output and "--full" in res.output
+
+
+def test_resume_mid_run_ends_at_select(tmp_db, tmp_path, monkeypatch):
+    _, called = _run(tmp_db, tmp_path, monkeypatch, "--resume", "s", done=THROUGH_SELECT[:-2])
+    assert called == ["cluster", "select"]
+
+
+def test_resume_full_goes_on_to_send(tmp_db, tmp_path, monkeypatch):
+    _, called = _run(tmp_db, tmp_path, monkeypatch, "--resume", "s", "--full", done=THROUGH_SELECT)
+    assert called == ["draft", "rewrite", "send"]
+
+
+def test_resume_of_an_interrupted_draft_finishes_it(tmp_db, tmp_path, monkeypatch):
+    _, called = _run(tmp_db, tmp_path, monkeypatch, "--resume", "s", done=THROUGH_SELECT, started=["draft"])
+    assert called == ["draft", "rewrite", "send"]

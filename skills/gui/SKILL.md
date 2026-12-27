@@ -1,6 +1,6 @@
 ---
 name: gui
-description: Launch the pipeline GUI — a local web page (http://127.0.0.1:8767/) that shows a session's 14-step workflow as a live diagram (with the draft/rewrite critic loop), a per-step pop-up with Doc / Code / Log / State tabs, an output pane that follows the running step's log, and a chat pane + ▶ / ▶▶ / ■ / ⟲ buttons that drive an interactive Claude Code session through the newsagent-gui channel. Use when the user wants to "open the GUI", "watch the pipeline", or drive/inspect a run visually.
+description: Launch the pipeline GUI — a local web page (http://127.0.0.1:8767/) that shows a session's workflow as a live diagram (with the draft/rewrite critic loop), a per-step pop-up with Doc / Code / Log / State tabs, an output pane that follows the running step's log, and a chat pane + ▶ / ▶▶ / ■ / ⟲ buttons that drive an interactive Claude Code session through the newsagent-gui channel. Use when the user wants to "open the GUI", "watch the pipeline", or drive/inspect a run visually.
 ---
 
 # newsagent:gui
@@ -21,7 +21,9 @@ shown first (default: most recently updated); the page has a session picker.
 ## What it shows
 
 - **Header** — session id, status (Not started / In progress / Complete / Error),
-  "N of 14 complete · through <step> · running <step>", 14-segment progress bar.
+  "N of 11 complete · through <step> · running <step>", progress bar. A run that ended
+  at `select` is Complete; draft, rewrite and send stay dimmed ("optional") and are
+  counted (N of 14) only once one of them has started.
 - **Diagram** — one node per step with its status, `status_message`, start time
   and duration; draft and rewrite are the two tabs of the writing-loop box
   (entry → write → critic gate → exit, improve back-edge), whose footer shows
@@ -74,7 +76,8 @@ or every reply prompts for permission.
   together on its next turn (channels can't interrupt a turn).
 - **▶ Run next / ▶▶ Run all** — enabled when a session is connected and no step is
   running; they ask the session to invoke `newsagent:<next step> --session SID` or
-  `newsagent:pipeline --resume SID`.
+  `newsagent:pipeline --resume SID`. Both are off once the run is finished; to go on to the
+  all-machine newsletter, ask in the chat for `newsagent:pipeline --resume SID full`.
 - **■ Stop** — SIGTERMs the PID in `runs/<SID>/<step>.running` and tells the agent
   not to start further steps. Agents already dispatched finish; Esc in the terminal
   is still the hard stop.

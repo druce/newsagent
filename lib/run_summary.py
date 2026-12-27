@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from lib.state import NewsletterAgentState, WORKFLOW_STEPS
+from lib.state import NewsletterAgentState, PIPELINE_END, WORKFLOW_STEPS
 
 
 def _fmt_duration(started, completed) -> str:
@@ -22,6 +22,15 @@ def _fmt_duration(started, completed) -> str:
     minutes = int(delta // 60)
     seconds = delta % 60
     return f"{minutes}m {seconds:.1f}s"
+
+
+def _status(state: NewsletterAgentState) -> str:
+    if failed := state.get_failed_steps():
+        return f"error in {', '.join(failed)}"
+    if state.ended_at_select():
+        return f"finished at {PIPELINE_END}"
+    nxt = state.get_current_step()
+    return f"in progress, next: {nxt}" if nxt else "complete"
 
 
 def generate_summary(
@@ -43,6 +52,7 @@ def generate_summary(
     lines.append(f"**Database:** {db_path}")
 
     if state is not None:
+        lines.append(f"**Status:** {_status(state)}")
         # Started = first step with started_at
         first_started = next(
             (s.started_at for s in state.steps if s.started_at is not None), None
@@ -76,12 +86,13 @@ def generate_summary(
 
     if state is not None:
         step_map = {s.id: s for s in state.steps}
+        counted = {s.id for s in state.counted_steps()}
         for step_id, step_name, _ in WORKFLOW_STEPS:
             step = step_map.get(step_id)
             if step is None:
                 lines.append(f"| {step_id} | — | — | — |")
                 continue
-            status = step.status.value
+            status = step.status.value if step_id in counted else "not run"
             timing = _fmt_duration(step.started_at, step.completed_at)
             msg = step.status_message or step.error_message or ""
             # Escape pipe characters in message
@@ -108,7 +119,7 @@ def generate_summary(
         lines.append(f"- Sections: {section_count}")
         if newsletter_len:
             lines.append(f"- Final newsletter: {newsletter_len} chars, title: \"{newsletter_title}\"")
-        else:
+        elif len(counted) == len(state.steps):
             lines.append("- Final newsletter: not yet generated")
     else:
         lines.append("- No data available")

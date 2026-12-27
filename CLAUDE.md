@@ -29,7 +29,12 @@ Do not import from that path; do not modify it.
 
 ## Workflow
 
-`start → gather → filter → download → dedupe → summarize → crossdedupe → coverage → rate → cluster → select → draft → rewrite → send`
+`start → gather → filter → download → dedupe → summarize → crossdedupe → coverage → rate → cluster → select`
+
+A run ends at `select` and counts as finished there (`lib.state.counted_steps`: progress, run
+summary, `--resume`, GUI). `draft → rewrite → send` (the all-machine newsletter, `out/latest.html`,
+emailed) run only on request: `/newsagent:pipeline full`, `lib.steps.pipeline --full`, or `--from draft`.
+Once one of them has started, all 14 steps count.
 
 Plus the standalone `newsagent:bluesky`, `newsagent:beehiiv`, and the
 recovery/maintenance skills (including `newsagent:backfill-published`, which
@@ -49,7 +54,7 @@ draft's own, and archives the dump to `beehiiv-dumps/` (gitignored). It never re
 (editor-model find → replace via `skills/beehiiv/scripts/fix_text.js`, marks preserved so
 link text stays linked); it never touches the local .md and never publishes.
 
-`dedupe` runs between `download` and `summarize` so duplicate articles aren't summarized twice. It's a full member of `WORKFLOW_STEPS` (see `lib/state.py:25`).
+`dedupe` runs between `download` and `summarize` so duplicate articles aren't summarized twice. It's a full member of `WORKFLOW_STEPS` (see `lib/state.py`).
 
 The three de-duplication/coverage steps are easy to confuse — `dedupe` is within-session syndicated-reprint removal on full bodies, `crossdedupe` is cross-day story-level suppression against `published_articles`, `coverage` counts same-day duplicate reporting without dropping anything. Details in `skills/crossdedupe/SKILL.md` and `skills/coverage/SKILL.md`.
 
@@ -88,7 +93,7 @@ Each engine accepts `reasoning_effort: int = 4` and maps it to provider-specific
 - `download/` — article text cache (sha256-of-url filename).
 - `download/bsky-images/` — Bluesky image cache.
 - `runs/<SID>/` — per-step JSON artifacts (gather.json, filter.json, cluster.json, draft.json, etc.) + `summary.md` from `newsagent:pipeline`.
-- `out/YYYY-MM-DD-HHMMSS.html` — final newsletter (+ `out/latest.html` symlink). The
+- `out/YYYY-MM-DD-HHMMSS.html` — all-machine newsletter (+ `out/latest.html` symlink), written only by a `full` run. The
   `HHMMSS` is the session's start time (parsed from the session id), so the 07:00 and
   18:00 runs of a day get separate files and re-running a step overwrites in place.
 - `out/YYYY-MM-DD-HHMMSS_short.html` — rated-digest bullets written by `rate` (+ `out/latest_short.html` symlink).
@@ -115,7 +120,7 @@ Every step is `.venv/bin/python -m lib.steps.<step>` (see `lib/steps/` for the l
 
 ```bash
 # Orchestrator — fresh run, or resume
-.venv/bin/python -m lib.steps.pipeline --sources sources.yaml
+.venv/bin/python -m lib.steps.pipeline --sources sources.yaml   # through select; --full: through send
 .venv/bin/python -m lib.steps.pipeline --resume SID
 .venv/bin/python -m lib.steps.pipeline --from cluster --session SID
 

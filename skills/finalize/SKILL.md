@@ -158,5 +158,5 @@ On success, report in this order:
   directly and import by hand.
 - One handle per run, no arguments. To use a different handle or `--no-dedup`,
   run `/newsagent:bluesky` and `/newsagent:beehiiv` separately.
-- Does not touch the 14-step newsletter pipeline (`/newsagent:pipeline`) — the
+- Does not touch the newsletter pipeline (`/newsagent:pipeline`) — the
   Bluesky digest is independent of it.

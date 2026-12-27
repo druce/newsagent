@@ -39,6 +39,19 @@ WORKFLOW_STEPS: list[tuple[str, str, str]] = [
     ("send",      "Send",              "Render HTML, write to out/, optionally email"),
 ]
 
+# A run normally ends here: /newsagent:edition writes the issue. The steps after it write
+# and email the all-machine newsletter, and run only on request (`pipeline --full`).
+PIPELINE_END = "select"
+OPTIONAL_STEPS: tuple[str, ...] = tuple(
+    s for s, *_ in WORKFLOW_STEPS)[[s for s, *_ in WORKFLOW_STEPS].index(PIPELINE_END) + 1:]
+
+
+def counted_steps(statuses: Dict[str, str]) -> List[str]:
+    """Ids of the steps that count toward finishing a run, given each step's status: those
+    through `select`, or all of them once an optional step has been started."""
+    started = any(statuses.get(s, "not_started") != "not_started" for s in OPTIONAL_STEPS)
+    return [s for s, *_ in WORKFLOW_STEPS if started or s not in OPTIONAL_STEPS]
+
 
 class StepStatus(str, Enum):
     NOT_STARTED = "not_started"
@@ -110,17 +123,29 @@ class WorkflowState(BaseModel):
             raise ValueError(f"Unknown step: {step_id}")
         step.error(error_message)
 
-    def get_current_step(self) -> Optional[str]:
-        for s in self.steps:
+    def counted_steps(self) -> List[WorkflowStep]:
+        ids = set(counted_steps({s.id: s.status.value for s in self.steps}))
+        return [s for s in self.steps if s.id in ids]
+
+    def get_current_step(self, full: bool = False) -> Optional[str]:
+        """First incomplete step; None when the run is finished. A run that ended at
+        `select` is finished, unless `full` asks for the optional steps too."""
+        for s in self.steps if full else self.counted_steps():
             if s.status != StepStatus.COMPLETE:
                 return s.id
         return None
 
+    def checkpoint_name(self) -> str:
+        """Step to file a checkpoint under: the current one, else the last complete one."""
+        done = self.get_completed_steps()
+        return self.get_current_step() or (done[-1] if done else "start")
+
     def get_progress_percentage(self) -> float:
-        if not self.steps:
+        steps = self.counted_steps()
+        if not steps:
             return 0.0
-        done = sum(1 for s in self.steps if s.status == StepStatus.COMPLETE)
-        return (done / len(self.steps)) * 100
+        done = sum(1 for s in steps if s.status == StepStatus.COMPLETE)
+        return (done / len(steps)) * 100
 
     def get_completed_steps(self) -> List[str]:
         return [s.id for s in self.steps if s.status == StepStatus.COMPLETE]
@@ -132,7 +157,11 @@ class WorkflowState(BaseModel):
         return [s.id for s in self.steps if s.status == StepStatus.STARTED]
 
     def all_complete(self) -> bool:
-        return all(s.status == StepStatus.COMPLETE for s in self.steps)
+        return all(s.status == StepStatus.COMPLETE for s in self.counted_steps())
+
+    def ended_at_select(self) -> bool:
+        """Finished, with the optional steps never started."""
+        return self.all_complete() and len(self.counted_steps()) < len(self.steps)
 
     def has_errors(self) -> bool:
         return any(s.status == StepStatus.ERROR for s in self.steps)
@@ -154,25 +183,30 @@ class WorkflowState(BaseModel):
         self.current_step_name = ""
 
     def get_workflow_status_report(self, title: str = "Workflow Status") -> str:
+        steps = self.counted_steps()
         lines = [
             title.upper(),
             f"Progress: {self.get_progress_percentage():.1f}% "
-            f"({len(self.get_completed_steps())}/{len(self.steps)} complete)",
+            f"({len(self.get_completed_steps())}/{len(steps)} complete)",
         ]
         cur = self.get_current_step()
         if cur:
             step = self.get_step(cur)
             idx = self.get_step_index(cur)
             lines.append(f"Next Step: Step {idx}: {step.name if step else ''}")
+        elif self.ended_at_select():
+            lines.append(f"Status: Finished at {PIPELINE_END}")
         else:
             lines.append("Status: All steps complete")
         lines.append("\nStep Details:")
-        for i, step in enumerate(self.steps):
+        for i, step in enumerate(steps):
             lines.append(f"  Step {i}: {step.id} ({step.name}): {step.status.value}")
             if step.error_message:
                 lines.append(f"    Error: {step.error_message}")
             if step.status_message:
                 lines.append(f"    Status: {step.status_message}")
+        if len(steps) < len(self.steps):
+            lines.append(f"  Not run (optional): {', '.join(OPTIONAL_STEPS)}")
         return "\n".join(lines)
 
 
@@ -292,7 +326,7 @@ class NewsletterAgentState(WorkflowState):
                 "workflow_complete": self.all_complete(),
                 "progress_percentage": self.get_progress_percentage(),
                 "completed_steps": len(self.get_completed_steps()),
-                "total_steps": len(self.steps),
+                "total_steps": len(self.counted_steps()),
             },
             "processing": {
                 "topic_clusters": len(self.clusters),

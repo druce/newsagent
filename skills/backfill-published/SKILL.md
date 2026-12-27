@@ -42,6 +42,9 @@ Flags: `--days N` (default 14), `--session SID`, `--db PATH`, `--yes`.
 
 ## What it does per session
 
+Only sessions that ran `send` have a `newsletters` row, so runs that ended at `select` (the
+daily default since 2026-12-27) are not listed; `select` records those itself.
+
 For each session with a `newsletters` row inside the window, oldest first:
 
 1. **Skip if already recorded** (`published_articles` has rows for it).

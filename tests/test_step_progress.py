@@ -47,3 +47,16 @@ def test_status_reports_progress_percentage(tmp_db, sample_sources_yaml):
     ])
     result = runner.invoke(status_cli, ["--db", tmp_db])
     assert "%" in result.output
+
+
+def test_progress_of_a_run_that_ended_at_select(tmp_db):
+    from lib.state import NewsletterAgentState, WORKFLOW_STEPS
+    init_db(tmp_db)
+    state = NewsletterAgentState(session_id="s", db_path=tmp_db)
+    for sid in [s for s, *_ in WORKFLOW_STEPS][:11]:
+        state.complete_step(sid)
+    state.save_checkpoint("select")
+    out = CliRunner().invoke(status_cli, ["--db", tmp_db]).output
+    assert "100.0% (11/11 steps)" in out
+    assert "Next:     (finished at select)" in out
+    assert "Not run (optional): draft, rewrite, send" in out

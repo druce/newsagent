@@ -53,3 +53,18 @@ def test_reset_requires_one_action_flag(tmp_db):
     result = runner.invoke(reset_cli, ["r1", "--db", tmp_db, "--yes"])
     assert result.exit_code != 0
     assert "one of" in result.output.lower() or "--errors" in result.output
+
+
+def test_reset_from_draft_keeps_the_start_checkpoint(tmp_db):
+    from lib.state import WORKFLOW_STEPS
+    init_db(tmp_db)
+    state = NewsletterAgentState(session_id="r3", db_path=tmp_db)
+    state.complete_step("start")
+    state.save_checkpoint("start")
+    for sid, *_ in WORKFLOW_STEPS[1:]:
+        state.complete_step(sid)
+    state.save_checkpoint("send")
+    CliRunner().invoke(reset_cli, ["r3", "--db", tmp_db, "--from", "draft", "--yes"])
+    at_start = NewsletterAgentState(session_id="r3", db_path=tmp_db).load_from_db("start")
+    assert at_start.get_step("gather").status == StepStatus.NOT_STARTED
+    assert NewsletterAgentState(session_id="r3", db_path=tmp_db).load_latest_from_db().ended_at_select()

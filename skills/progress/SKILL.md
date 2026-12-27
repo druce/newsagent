@@ -17,7 +17,8 @@ python -m lib.steps.progress [--db newsletter_agent.db] [--session SID]
 
 ## Output
 
-- Session id, overall progress %, next step
+- Session id, overall progress %, next step (`(finished at select)` for a normal daily run;
+  draft, rewrite and send count only once one of them was started)
 - Counts: headlines, clusters, sections
 - Per-step table: index, name, status, status_message or error_message
 
