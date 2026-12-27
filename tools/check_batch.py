@@ -108,28 +108,6 @@ def main() -> int:
         print(f"OK ({kind}): {len(batch.get('ids', []))} ids covered, "
               f"{batch.get('kicker_count')} alt kickers each")
         return 0
-    if kind in ("edition-section", "edition-issue", "edition-merge"):
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from lib.edition import validate_issue, validate_merge, validate_section
-
-        validate = {"edition-section": validate_section, "edition-issue": validate_issue,
-                    "edition-merge": validate_merge}[kind]
-        errors, warnings = validate(result, batch)
-        for w in warnings:
-            print(f"  warning: {w}")
-        if errors:
-            print(f"FAIL ({kind}):")
-            for e in errors:
-                print(f"  - {e}")
-            return 1
-        if kind == "edition-merge":
-            n = len({a["cat"].strip() for a in result["assignments"]})
-            print(f"OK ({kind}): {len(batch.get('ids', []))} ids covered, {n} clusters, "
-                  f"{len(result.get('duplicates') or [])} duplicate groups")
-        else:
-            print(f"OK ({kind}): {len(batch.get('ids', []))} ids covered, "
-                  f"{batch.get('kicker_count')} alt kickers each")
-        return 0
 
     expected_ids = [str(i) for i in batch.get("ids", [])]
 

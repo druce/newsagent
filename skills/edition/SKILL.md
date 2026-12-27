@@ -285,8 +285,3 @@ default dump: the newest `~/Downloads/beehiiv-sent-*.json`). An issue is matched
 edition stamp, within 3 days before it was sent, that shares the most links with it (at
 least half). A story an earlier edition ran keeps that older stamp. An issue that matches no
 edition clears nothing, and its new stamps use the send time.
-
-The old merge-based path is still available for one release as `--legacy-prepare`,
-`--legacy-apply-merge`, `--legacy-prepare-sections`, `--legacy-apply-sections` and
-`--legacy-apply-edit`. Don't use it unless the user asks. The `--legacy-*` path does not
-stamp `published_at`.

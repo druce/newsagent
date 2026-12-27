@@ -18,7 +18,7 @@ from lib.prompts import bsky_headlines  # noqa: F401
 from lib.prompts import sitename  # noqa: F401
 from lib.prompts import dedupe_vs_archive  # noqa: F401
 from lib.prompts import coverage_boost  # noqa: F401
-from lib.prompts import write_edition_section, edit_edition, merge_edition_cats  # noqa: F401
+from lib.prompts import edit_edition  # noqa: F401
 from lib.prompts import write_edition_draft_section, critique_edition_section, improve_edition_section  # noqa: F401
 from lib.prompts import critique_edition_issue, improve_edition_issue  # noqa: F401
 
@@ -45,9 +45,7 @@ __all__ = [
     "sitename",
     "dedupe_vs_archive",
     "coverage_boost",
-    "write_edition_section",
     "edit_edition",
-    "merge_edition_cats",
     "write_edition_draft_section",
     "critique_edition_section",
     "improve_edition_section",

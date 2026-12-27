@@ -279,8 +279,6 @@ sent posts through the Chrome extension). Stories cut in beehiiv before sending 
 and stories added in beehiiv are inserted as hand-added rows, so `crossdedupe` and the next
 edition only treat as "already run" what readers actually got.
 
-The old merge-based path stays for one release behind `--legacy-*` flags.
-
 The output is `out/edition-<stamp>.md` (and `out/latest-edition.md`). Alternatives, flags,
 the MMR cut list and notes appear as `- Label: text` bullets, which become bulleted
 lists in the beehiiv draft; delete them there before sending. The style is defined by

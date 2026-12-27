@@ -1,4 +1,4 @@
-"""Shared text for the newsagent:edition prompts (write_edition_section, edit_edition)."""
+"""Shared text for the newsagent:edition prompts."""
 from __future__ import annotations
 
 from pathlib import Path

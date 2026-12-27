@@ -1,11 +1,7 @@
 """newsagent:edition — house-style issue draft from the curated picks.
 
-Pure functions over a run dir (runs/edition-<id>/) and the DB:
-
-  build_merge_batch     → (agent writes edition-merge-results/)    → apply_merge
-                                     (apply_merge calls build_section_batches)
-  build_section_batches → (agents write edition-sections-results/) → apply_sections
-  build_edit_batch      → (agent writes edition-edit-results/)     → apply_edit
+Shared batch files and validation, the final render (`apply_edit`) and the
+`published_at` stamp. lib/edition_draft.py builds the section and whole-issue batches.
 
 Each batch is two files: batch-NNN.md (the full rendered prompt, plain text with
 real newlines so an agent can Read it in chunks) and batch-NNN.json (metadata:
@@ -28,26 +24,11 @@ from pydantic import ValidationError
 from lib.embeddings import embed_texts
 from lib.edition_images import DEFAULT_IMAGE_DIR, fetch_item_images
 
-from lib.prompts._dispatch_schemas import EditionIssue, EditionMerge, EditionSection
-from lib.prompts.edit_edition import EDIT_EDITION, EditEditionInput
-from lib.prompts.edit_edition import render_user_prompt as _render_edit
-from lib.prompts.merge_edition_cats import MERGE_EDITION_CATS, MergeEditionCatsInput
-from lib.prompts.merge_edition_cats import render_user_prompt as _render_merge
-from lib.prompts.write_edition_section import (
-    WRITE_EDITION_SECTION,
-    WriteEditionSectionInput,
-)
-from lib.prompts.write_edition_section import render_user_prompt as _render_section
+from lib.prompts._dispatch_schemas import EditionIssue
 from lib.utilities import strip_tracking_params
 
-MERGE_BATCHES = "edition-merge-batches"
-MERGE_RESULTS = "edition-merge-results"
-MERGE_CLUSTERS_WARN = (6, 18)   # outside this range → warning (target ~8–14, house-style §1)
-MERGE_OTHER_WARN = 3            # more "Other" stories than this → warning
-SECTIONS_BATCHES = "edition-sections-batches"
-SECTIONS_RESULTS = "edition-sections-results"
-EDIT_BATCHES = "edition-edit-batches"
-EDIT_RESULTS = "edition-edit-results"
+ISSUE_BATCHES = "edition-issue-batches"
+ISSUE_RESULTS = "edition-issue-results"
 SUBTITLE_ALTS = 5
 MAX_KICKER_WORDS = 10  # gold-headlines: 1–7, up to 10 for a ventriloquism/deadpan line
 # Item summary (the headline): house-style §2 says 15–25 words, hard cap 30.
@@ -76,49 +57,6 @@ def _write_batch(d: Path, idx: int, meta: dict, system: str, user: str) -> Path:
     path.write_text(json.dumps({**meta, "batch_id": idx, "prompt_path": str(md_path)},
                                indent=1))
     return path
-
-
-def build_section_batches(rows: list[dict], run_dir: Path, kicker_count: int,
-                          docs: str) -> list[Path]:
-    """One batch per cat (curate order), returns the batch-NNN.json paths."""
-    by_cat: dict[str, list[dict]] = {}
-    for r in rows:
-        by_cat.setdefault(r.get("cat") or "Other", []).append(r)
-    d = _fresh_dir(Path(run_dir) / SECTIONS_BATCHES)
-    paths = []
-    for idx, (cat, members) in enumerate(by_cat.items()):
-        stories = [{k: r.get(k) for k in
-                    ("id", "url", "title", "site_name", "short_summary", "summary", "rating")}
-                   for r in members]
-        inp = WriteEditionSectionInput(cat=cat, stories=stories,
-                                       kicker_count=kicker_count, docs=docs)
-        meta = {
-            "kind": "edition-section", "cat": cat, "kicker_count": kicker_count,
-            "ids": [s["id"] for s in stories],
-            "facts": {str(s["id"]): s.get("short_summary") or "" for s in stories},
-            "output_schema": EditionSection.model_json_schema(),
-        }
-        paths.append(_write_batch(d, idx, meta, WRITE_EDITION_SECTION.system_prompt,
-                                  _render_section(inp)))
-    return paths
-
-
-def build_merge_batch(rows: list[dict], run_dir: Path, kicker_count: int) -> Path:
-    """Freeze the curated rows (run_dir/rows.json) and write the one merge batch."""
-    run_dir = Path(run_dir)
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "rows.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1))
-    stories = [{k: r.get(k) for k in
-                ("id", "cat", "session_id", "title", "short_summary", "rating")}
-               for r in rows]
-    meta = {
-        "kind": "edition-merge", "kicker_count": kicker_count,
-        "ids": [r["id"] for r in rows],
-        "output_schema": EditionMerge.model_json_schema(),
-    }
-    d = _fresh_dir(run_dir / MERGE_BATCHES)
-    return _write_batch(d, 0, meta, MERGE_EDITION_CATS.system_prompt,
-                        _render_merge(MergeEditionCatsInput(stories=stories)))
 
 
 # ── validation (also used by tools/check_batch.py) ───────────────────────────
@@ -162,14 +100,6 @@ def _check_items(items: list, batch: dict) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
-def validate_section(result: dict, batch: dict) -> tuple[list[str], list[str]]:
-    try:
-        sec = EditionSection.model_validate(result)
-    except ValidationError as exc:
-        return [f"schema: {exc.errors()[:3]}"], []
-    return _check_items(sec.items, batch)
-
-
 def validate_issue(result: dict, batch: dict) -> tuple[list[str], list[str]]:
     try:
         issue = EditionIssue.model_validate(result)
@@ -189,67 +119,13 @@ def validate_issue(result: dict, batch: dict) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
-def validate_merge(result: dict, batch: dict) -> tuple[list[str], list[str]]:
-    try:
-        merge = EditionMerge.model_validate(result)
-    except ValidationError as exc:
-        return [f"schema: {exc.errors()[:3]}"], []
-    errors = _id_errors([a.id for a in merge.assignments], batch)
-    warnings: list[str] = []
-    empty = [a.id for a in merge.assignments if not a.cat.strip()]
-    if empty:
-        errors.append(f"empty cat for ids: {empty}")
-    known = {int(i) for i in batch.get("ids", [])}
-    for n, d in enumerate(merge.duplicates):
-        if len(set(d.ids)) < 2:
-            errors.append(f"duplicates[{n}]: needs at least 2 distinct ids, got {d.ids}")
-        unknown = sorted(set(d.ids) - known)
-        if unknown:
-            errors.append(f"duplicates[{n}]: unknown ids {unknown}")
-    clusters = {a.cat.strip() for a in merge.assignments if a.cat.strip()}
-    lo, hi = MERGE_CLUSTERS_WARN
-    if not lo <= len(clusters) <= hi and len(known) > lo:
-        warnings.append(f"{len(clusters)} clusters (target ~8–14)")
-    other = sum(1 for a in merge.assignments if a.cat.strip().lower() == "other")
-    if other > MERGE_OTHER_WARN:
-        warnings.append(f"{other} stories left in Other")
-    return errors, warnings
-
-
 # ── apply ────────────────────────────────────────────────────────────────────
-
-def apply_merge(run_dir: Path, docs: str) -> list[Path]:
-    """Validate the merge result, write run_dir/merge.json, and build the section
-    batches from the frozen rows re-grouped by merged cat: clusters by their best
-    rating, stories by rating within. Raises ValueError if the result is invalid."""
-    run_dir = Path(run_dir)
-    batch = json.loads((run_dir / MERGE_BATCHES / "batch-000.json").read_text())
-    result = json.loads((run_dir / MERGE_RESULTS / "batch-000.json").read_text())
-    errors, _ = validate_merge(result, batch)
-    if errors:
-        raise ValueError("merge result failed validation: " + "; ".join(errors))
-    merge = EditionMerge.model_validate(result).model_dump()
-    (run_dir / "merge.json").write_text(json.dumps(merge, ensure_ascii=False, indent=1))
-
-    cat_of = {a["id"]: a["cat"].strip() for a in merge["assignments"]}
-    rows = [{**r, "cat": cat_of[r["id"]]}
-            for r in json.loads((run_dir / "rows.json").read_text())]
-
-    def score(r: dict) -> float:
-        return r["rating"] if r.get("rating") is not None else float("-inf")
-
-    best: dict[str, float] = {}
-    for r in rows:
-        best[r["cat"]] = max(best.get(r["cat"], float("-inf")), score(r))
-    rows.sort(key=lambda r: (-best[r["cat"]], r["cat"], -score(r), r["id"]))
-    return build_section_batches(rows, run_dir, int(batch["kicker_count"]), docs)
-
 
 def merge_duplicates(run_dir: Path, issue: dict) -> tuple[dict[int, list[str]], list[str]]:
     """The merge step's duplicate groups, phrased with the final kickers.
 
     Returns ({item id: ['"<other kicker>" (reason)', ...]}, [one note per group]).
-    Empty when the run had no merge step (--prepare-sections)."""
+    Empty when the run has no merge.json."""
     path = Path(run_dir) / "merge.json"
     if not path.exists():
         return {}, []
@@ -267,52 +143,6 @@ def merge_duplicates(run_dir: Path, issue: dict) -> tuple[dict[int, list[str]], 
         notes.append("possible duplicates: "
                      + " / ".join(f'"{kicker[i]}"' for i in ids) + f' ({d["reason"]})')
     return per_item, notes
-
-
-def apply_sections(run_dir: Path) -> tuple[list[dict], list[str]]:
-    """Validate every section result; on success write run_dir/sections.json."""
-    run_dir = Path(run_dir)
-    sections: list[dict] = []
-    problems: list[str] = []
-    for meta_path in sorted((run_dir / SECTIONS_BATCHES).glob("batch-*.json")):
-        batch = json.loads(meta_path.read_text())
-        res_path = run_dir / SECTIONS_RESULTS / meta_path.name
-        if not res_path.exists():
-            problems.append(f"{meta_path.stem}: no result ({batch['cat']})")
-            continue
-        try:
-            result = json.loads(res_path.read_text())
-        except json.JSONDecodeError as exc:
-            problems.append(f"{meta_path.stem}: invalid JSON: {exc}")
-            continue
-        errors, _ = validate_section(result, batch)
-        if errors:
-            problems.append(f"{meta_path.stem}: " + "; ".join(errors))
-            continue
-        sec = EditionSection.model_validate(result).model_dump()
-        for it in sec["items"]:
-            it["facts"] = batch["facts"].get(str(it["id"]), "")
-        sections.append(sec)
-    if not problems:
-        (run_dir / "sections.json").write_text(json.dumps(sections, indent=1))
-    return sections, problems
-
-
-def build_edit_batch(run_dir: Path, docs: str, recent: list[str]) -> Path:
-    run_dir = Path(run_dir)
-    sections = json.loads((run_dir / "sections.json").read_text())
-    kicker_count = json.loads(
-        next((run_dir / SECTIONS_BATCHES).glob("batch-*.json")).read_text()
-    )["kicker_count"]
-    inp = EditEditionInput(sections=sections, kicker_count=kicker_count,
-                           recent_kickers=recent, docs=docs)
-    meta = {
-        "kind": "edition-issue", "kicker_count": kicker_count,
-        "ids": [it["id"] for s in sections for it in s["items"]],
-        "output_schema": EditionIssue.model_json_schema(),
-    }
-    d = _fresh_dir(run_dir / EDIT_BATCHES)
-    return _write_batch(d, 0, meta, EDIT_EDITION.system_prompt, _render_edit(inp))
 
 
 def _urls_by_id(db_path: str, ids: list[int]) -> dict[int, str]:
@@ -371,15 +201,14 @@ def stamp_edition(db_path: str, issue_ids: list[int], window_start_iso: str,
 def apply_edit(run_dir: Path, db_path: str, out_dir: Path,
                now: datetime | None = None, images: bool = True,
                image_dir: Path = DEFAULT_IMAGE_DIR,
-               batches: str = EDIT_BATCHES, results: str = EDIT_RESULTS,
+               batches: str = ISSUE_BATCHES, results: str = ISSUE_RESULTS,
                window_start_iso: str | None = None,
                cut: list[dict] | None = None,
                merge_notes: bool = True,
                pool_ids: list[int] | None = None) -> tuple[Path, dict | None, dict | None]:
     """Validate the final edit, render markdown to out/edition-<stamp>.md.
 
-    `batches`/`results` name the dirs to read (legacy final-edit by default; the issue
-    loop passes its own). With `images`, fetches a candidate og:image for every item
+    `batches`/`results` name the dirs to read. With `images`, fetches a candidate og:image for every item
     into `image_dir` and returns stats {"with", "total"}; image paths in the md are
     relative to out_dir. With `window_start_iso`, stamps/releases `published_at` via
     `stamp_edition` (releasing only `pool_ids`; None → no release) and returns its counts

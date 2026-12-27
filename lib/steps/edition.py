@@ -17,10 +17,6 @@ whole-issue agent (see skills/edition/SKILL.md):
     #   → writes the issue batch; dispatch one Opus agent on edition-issue-batches
     .venv/bin/python -m lib.steps.edition --apply-edit SID
     #   → out/edition-<stamp>.md + out/latest-edition.md, stamps published_at
-
-The old merge-based path stays for one release behind --legacy-prepare,
---legacy-apply-merge, --legacy-prepare-sections, --legacy-apply-sections and
---legacy-apply-edit (behavior unchanged).
 """
 from __future__ import annotations
 
@@ -34,24 +30,15 @@ import click
 
 from lib.cut_review import drafting_started, start_server
 from lib.db import init_db
-from lib.curate import selected_rows, window_start
+from lib.curate import window_start
 from lib.edition import (
-    EDIT_BATCHES,
-    EDIT_RESULTS,
-    MERGE_RESULTS,
-    apply_edit,
-    apply_merge,
-    apply_sections,
-    build_edit_batch,
-    build_merge_batch,
-    build_section_batches,
-    merge_duplicates,
-    recent_kickers,
-    validate_issue,
-)
-from lib.edition_draft import (
     ISSUE_BATCHES,
     ISSUE_RESULTS,
+    apply_edit,
+    merge_duplicates,
+    recent_kickers,
+)
+from lib.edition_draft import (
     apply_drafts,
     build_draft_batches,
     build_issue_batch,
@@ -260,92 +247,9 @@ def _sync_sent(db_path: str, dump_path: Path | None, write: bool) -> None:
         click.echo("Dry run — pass --yes to write.")
 
 
-# ── legacy merge-based modes (behavior unchanged; removed after the new path's
-#    first good run) ──────────────────────────────────────────────────────────
-
-def _legacy_prepare(db_path: str, now: datetime, since: str | None, kicker_count: int,
-                    merge: bool) -> None:
-    since = since or window_start(now)
-    rows = selected_rows(db_path, since)
-    if not rows:
-        raise click.ClickException(f"no selected articles since {since}")
-    run = f"edition-{now:%Y-%m-%d-%H-%M-%S}"
-    if merge:
-        cats = len({r.get("cat") or "Other" for r in rows})
-        p = build_merge_batch(rows, _RUNS / run, kicker_count)
-        md = p.with_suffix(".md")
-        click.echo(f"Run: {run}  ({len(rows)} selected since {since}, "
-                   f"{cats} categories, {kicker_count} alt kickers each)")
-        click.echo(f"Merge batch: {p}  prompt {md} ({_kb(md)})")
-        return
-    paths = build_section_batches(rows, _RUNS / run, kicker_count, load_style_docs())
-    click.echo(f"Run: {run}  ({len(rows)} selected since {since}, "
-               f"{len(paths)} sections, {kicker_count} alt kickers each)")
-    _echo_sections(paths)
-
-
-def _legacy_apply_merge(run: str) -> None:
-    run_dir = _RUNS / run
-    if not (run_dir / MERGE_RESULTS / "batch-000.json").exists():
-        raise click.ClickException(
-            f"no merge result at {run_dir / MERGE_RESULTS / 'batch-000.json'}")
-    try:
-        paths = apply_merge(run_dir, load_style_docs())
-    except ValueError as exc:
-        raise click.ClickException(str(exc))
-    merge = json.loads((run_dir / "merge.json").read_text())
-    rows = json.loads((run_dir / "rows.json").read_text())
-    cats = len({r.get("cat") or "Other" for r in rows})
-    dupes = merge.get("duplicates") or []
-    click.echo(f"Merged {len(rows)} stories: {cats} categories → {len(paths)} sections, "
-               f"{len(dupes)} possible duplicate group(s).")
-    _echo_sections(paths)
-    for d in dupes:
-        click.echo(f"  duplicate? ids {d['ids']}: {d['reason']}")
-    for note in merge.get("notes") or []:
-        click.echo(f"  note: {note}")
-
-
-def _legacy_apply_sections(run: str, now: datetime) -> None:
-    run_dir = _RUNS / run
-    sections, problems = apply_sections(run_dir)
-    if problems:
-        click.echo("Section results not ready — re-dispatch these batches:")
-        for p in problems:
-            click.echo(f"  - {p}")
-        raise SystemExit(1)
-    edit = build_edit_batch(run_dir, load_style_docs(), recent_kickers(_OUT, now))
-    n = sum(len(s["items"]) for s in sections)
-    md = edit.with_suffix(".md")
-    click.echo(f"Applied {len(sections)} sections ({n} items).")
-    click.echo(f"Final-edit batch: {edit}  prompt {md} ({_kb(md)})")
-
-
-def _legacy_apply_edit(run: str, db_path: str, now: datetime, no_images: bool) -> None:
-    run_dir = _RUNS / run
-    result_path = run_dir / EDIT_RESULTS / "batch-000.json"
-    if not result_path.exists():
-        raise click.ClickException(f"no final-edit result at {result_path}")
-    batch = json.loads((run_dir / EDIT_BATCHES / "batch-000.json").read_text())
-    result = json.loads(result_path.read_text())
-    _, warnings = validate_issue(result, batch)
-    try:
-        path, img_stats, _ = apply_edit(run_dir, db_path, _OUT, now=now,
-                                        images=not no_images)
-    except ValueError as exc:
-        raise click.ClickException(str(exc))
-    _echo_render(path, result, img_stats)
-    _, dupe_notes = merge_duplicates(run_dir, result)
-    for note in (result.get("notes") or []) + dupe_notes:
-        click.echo(f"  note: {note}")
-    for w in warnings:
-        click.echo(f"  warning: {w}")
-
-
 _CUT_REVIEW_PORT = 8768
 
-_MODES = ("--sync-sent, --prepare, --review-cuts, --prepare-drafts, --apply-drafts, --apply-edit "
-          "(or a --legacy-* mode)")
+_MODES = "--sync-sent, --prepare, --review-cuts, --prepare-drafts, --apply-drafts, --apply-edit"
 
 
 @click.command()
@@ -369,16 +273,6 @@ _MODES = ("--sync-sent, --prepare, --review-cuts, --prepare-drafts, --apply-draf
               help="Validate the issue result, render out/edition-<stamp>.md, stamp "
                    "published_at.")
 @click.option("--yes", is_flag=True, help="With --sync-sent: write the changes.")
-@click.option("--legacy-prepare", is_flag=True,
-              help="Old path: write the category-merge batch.")
-@click.option("--legacy-apply-merge", "legacy_apply_merge_run", default=None, metavar="RUN",
-              help="Old path: validate the merge result and write the section batches.")
-@click.option("--legacy-prepare-sections", is_flag=True,
-              help="Old path: skip the merge, one section batch per session category.")
-@click.option("--legacy-apply-sections", "legacy_apply_sections_run", default=None,
-              metavar="RUN", help="Old path: validate sections, write the final-edit batch.")
-@click.option("--legacy-apply-edit", "legacy_apply_edit_run", default=None, metavar="RUN",
-              help="Old path: validate the final edit and render the md.")
 @click.option("--kickers", "kicker_count", default=3, show_default=True, type=int,
               help="Alternative kickers (and section title alts) per item.")
 @click.option("--since", default=None,
@@ -389,15 +283,11 @@ _MODES = ("--sync-sent, --prepare, --review-cuts, --prepare-drafts, --apply-draf
 def cli(sync_sent_flag: bool, sent_dump: Path | None, prepare: bool, review_cuts_sid: str | None, port: int | None, no_open: bool,
         prepare_drafts_sid: str | None, apply_drafts_sid: str | None,
         apply_edit_sid: str | None, yes: bool,
-        legacy_prepare: bool, legacy_apply_merge_run: str | None,
-        legacy_prepare_sections: bool, legacy_apply_sections_run: str | None,
-        legacy_apply_edit_run: str | None, kicker_count: int, since: str | None,
+        kicker_count: int, since: str | None,
         no_images: bool, db_path: str) -> None:
     """Draft the issue from published_articles picks (see skills/edition/SKILL.md)."""
     modes = [sync_sent_flag, prepare, bool(review_cuts_sid), bool(prepare_drafts_sid), bool(apply_drafts_sid),
-             bool(apply_edit_sid), legacy_prepare,
-             bool(legacy_apply_merge_run), legacy_prepare_sections,
-             bool(legacy_apply_sections_run), bool(legacy_apply_edit_run)]
+             bool(apply_edit_sid)]
     if sum(modes) != 1:
         raise click.UsageError(f"pass exactly one of {_MODES}")
     if kicker_count < 1:
@@ -414,17 +304,9 @@ def cli(sync_sent_flag: bool, sent_dump: Path | None, prepare: bool, review_cuts
         _prepare_drafts(prepare_drafts_sid, db_path)
     elif apply_drafts_sid:
         _apply_drafts(apply_drafts_sid, db_path, now)
-    elif apply_edit_sid:
-        _apply_issue(apply_edit_sid, db_path, now, no_images)
-    elif legacy_prepare or legacy_prepare_sections:
-        _legacy_prepare(db_path, now, since, kicker_count, merge=legacy_prepare)
-    elif legacy_apply_merge_run:
-        _legacy_apply_merge(legacy_apply_merge_run)
-    elif legacy_apply_sections_run:
-        _legacy_apply_sections(legacy_apply_sections_run, now)
     else:
-        assert legacy_apply_edit_run is not None
-        _legacy_apply_edit(legacy_apply_edit_run, db_path, now, no_images)
+        assert apply_edit_sid is not None
+        _apply_issue(apply_edit_sid, db_path, now, no_images)
 
 
 if __name__ == "__main__":

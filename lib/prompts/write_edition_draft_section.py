@@ -1,7 +1,7 @@
 """write_edition_draft_section — first draft of one edition section (critic loop, step 1).
 
 Combines write_section's section rules (punny sentence-case title, short specific
-headlines, narrative order) with write_edition_section's house-style item format
+headlines, narrative order) with the house-style item format
 (kicker + summary + source label + alt kickers, keyed by published_articles.id).
 Unlike write_section it never merges or drops stories: it flags them instead.
 critique_edition_section and improve_edition_section complete the loop and reuse

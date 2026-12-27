@@ -21,7 +21,8 @@ from typing import Any
 import numpy as np
 from pydantic import ValidationError
 
-from lib.edition import _check_items, _fresh_dir, _write_batch, validate_issue
+from lib.edition import (ISSUE_BATCHES, ISSUE_RESULTS, _check_items, _fresh_dir,
+                         _write_batch, validate_issue)
 from lib.embeddings import embed_texts
 from lib.appconfig import load_app_config
 from lib.prompts._dispatch_schemas import EditionDraftResult, EditionIssueResult, EditionSection
@@ -56,8 +57,6 @@ from lib.state import NewsletterAgentState
 
 DRAFT_BATCHES = "edition-draft-batches"
 DRAFT_RESULTS = "edition-draft-results"
-ISSUE_BATCHES = "edition-issue-batches"
-ISSUE_RESULTS = "edition-issue-results"
 DUP_THRESHOLD = 0.70
 MAX_EDITS = 2
 ACCEPT_THRESHOLD = 8.0

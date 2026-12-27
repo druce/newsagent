@@ -206,11 +206,15 @@ def test_apply_edit_without_result(tmp_db, env):
     assert res.exit_code == 1 and "no issue result" in res.output
 
 
+def test_legacy_path_is_gone():
+    res = CliRunner().invoke(step.cli, ["--legacy-prepare"])
+    assert res.exit_code == 2 and "No such option" in res.output
+
+
 def test_modes_mutually_exclusive():
     r = CliRunner()
     assert r.invoke(step.cli, []).exit_code == 2
     assert r.invoke(step.cli, ["--prepare", "--sync-sent"]).exit_code == 2
-    assert r.invoke(step.cli, ["--prepare", "--legacy-prepare"]).exit_code == 2
     assert r.invoke(step.cli, ["--apply-drafts", "S", "--apply-edit", "S"]).exit_code == 2
 
 

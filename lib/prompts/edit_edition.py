@@ -1,7 +1,7 @@
 """edit_edition — the final edit of the newsagent:edition draft (whole issue).
 
 Adapts the rewrite step's whole-newsletter pass: takes every cluster (from
-write_edition_section, or from the edition draft loop with titles already written),
+the edition draft loop with titles already written),
 orders the issue, copy-edits each item against the house docs and the pre-send
 checklist, de-duplicates kicker frames, turns the duplicate shortlist into flags,
 and writes the subtitle. Also the WRITE step of the whole-issue critic loop
