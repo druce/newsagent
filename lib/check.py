@@ -286,7 +286,7 @@ def _mechanics(text: str, n: Optional[int], where: str, *, summary: bool) -> lis
         if ch in _CURLY:
             tok = _token_at(text, i)
             add("curly_quotes", tok, "".join(_CURLY.get(c, c) for c in tok), "straight quotes (§3)")
-    for m in re.finditer(r"(?<![\w.])(A\.I\.|U\.S\.|U\.K\.|U\.N\.)", text):
+    for m in re.finditer(r"(?<![\w.])(A\.I\.|U\.S\.|U\.K\.|U\.N\.)(?!\w)", text):
         add("abbrev", m.group(1), m.group(1).replace(".", ""), "AI, US, UK, UN without periods (§3)")
     for m in _MONEY_RE.finditer(text):
         add("money", m.group(0), f"${m.group(1)} {_MONEY_WORD[m.group(2).lower()]}", "money as $40 billion (§3)")

@@ -292,17 +292,22 @@ def _note(label: str, text: str) -> str:
     return f"- {label}: " + " ".join(text.split())
 
 
-def _item_line(it: dict, url: str) -> str:
+def link_text(it: dict) -> str:
+    """The item as printed: "Kicker: headline" ("Kicker? headline" for a question)."""
     kicker = it["kicker"].strip()
-    summary = it["summary"].strip().rstrip(".")
+    summary = it["summary"].strip()
+    if not summary.endswith("..."):
+        summary = summary.rstrip(".")
     if not kicker:
-        text = summary
-    elif kicker.endswith("?"):
-        text = f"{kicker} {summary}"
-    else:
-        text = f"{kicker.rstrip(':')}: {summary}"
+        return summary
+    if kicker.endswith("?"):
+        return f"{kicker} {summary}"
+    return f"{kicker.rstrip(':')}: {summary}"
+
+
+def _item_line(it: dict, url: str) -> str:
     source = it["source"].strip().replace("_", "\\_")
-    return f"[{_link_text(text)}]({_href(url)}) - _{source}_"
+    return f"[{_link_text(link_text(it))}]({_href(url)}) - _{source}_"
 
 
 def render_edition_md(issue: dict, urls: dict[int, str], title: str,
