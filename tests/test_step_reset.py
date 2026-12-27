@@ -68,3 +68,15 @@ def test_reset_from_draft_keeps_the_start_checkpoint(tmp_db):
     at_start = NewsletterAgentState(session_id="r3", db_path=tmp_db).load_from_db("start")
     assert at_start.get_step("gather").status == StepStatus.NOT_STARTED
     assert NewsletterAgentState(session_id="r3", db_path=tmp_db).load_latest_from_db().ended_at_select()
+
+
+def test_reset_errors_on_a_failed_draft_says_how_to_go_on(tmp_db):
+    from lib.state import WORKFLOW_STEPS
+    init_db(tmp_db)
+    state = NewsletterAgentState(session_id="r4", db_path=tmp_db)
+    for sid, *_ in WORKFLOW_STEPS[:11]:
+        state.complete_step(sid)
+    state.error_step("draft", "boom")
+    state.save_checkpoint("draft")
+    out = CliRunner().invoke(reset_cli, ["r4", "--db", tmp_db, "--errors", "--yes"]).output
+    assert "--resume r4 --full" in out

@@ -16,3 +16,5 @@ python -m lib.steps.recover <SID> [--db ...] [--no-clear]
 3. Prints the next step (first incomplete) and the exact command to invoke it.
 
 Re-enter the pipeline with `/newsagent:pipeline --resume <SID>` after running this.
+If the cleared step was draft, rewrite or send, add `full` (the command prints this): those steps
+belong to a `full` run, and without it the session counts as finished at `select`.

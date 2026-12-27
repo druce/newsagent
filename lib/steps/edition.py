@@ -53,6 +53,7 @@ from lib.round1 import Round1App, drafting_started
 from lib.round2 import Round2App
 from lib.sent_sync import not_sent_reason, sync_sent, sync_status
 from lib.state import NewsletterAgentState, StepStatus
+from lib.steps.bsky_share_v2 import lock_holder
 
 _RUNS = Path("runs")
 _OUT = Path("out")
@@ -273,6 +274,8 @@ def _sync_sent(db_path: str, dump_path: Path | None, write: bool, today: bool, n
             click.echo(f"  added (not in published_articles): {u}")
     if not res["posts"]:
         click.echo("no sent posts in the dump")
+    if write and (pid := lock_holder(db_path)):
+        click.echo(f"note: a poster is running (pid {pid}); it will post any newly synced stories.")
     if not write:
         click.echo("Dry run — pass --yes to write.")
 

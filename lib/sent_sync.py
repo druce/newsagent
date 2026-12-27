@@ -134,23 +134,24 @@ def _read_rows(db_path: str) -> dict[str, dict]:
 def not_sent_reason(db_path: str, dump: dict, now: datetime) -> Optional[str]:
     """Why today's issue doesn't look sent, or None when it was.
 
-    Something must have been sent today (or in the last 12 hours, for a late night), and the
-    newest edition must be one of the sent posts: yesterday's issue, or another post sent
-    today, isn't today's issue. An edition too old to have anything left to share is ignored."""
+    The newest edition must be among the posts sent today (or in the last 12 hours, for a late
+    night): neither yesterday's issue nor some other post sent today will do. If that edition
+    is too old to have anything left to share, any post sent today counts as the issue."""
     posts = [(p, _local(p["sent_at"])) for p in dump.get("posts") or []]
-    recent = (now - timedelta(hours=12)).isoformat(timespec="seconds")
-    if not any(sent[:10] == now.date().isoformat() or sent >= recent for _, sent in posts):
+    late = (now - timedelta(hours=12)).isoformat(timespec="seconds")
+    recent = [(p, sent) for p, sent in posts if sent[:10] == now.date().isoformat() or sent >= late]
+    if not recent:
         last = max((s for _, s in posts), default=None)
         return "no issue sent today" + (f" (the last one went out {last})" if last else "")
     rows = _read_rows(db_path)
     stamp = _newest_stamp(rows)
     if stamp is None or stamp < (now - timedelta(hours=SHARE_HOURS)).isoformat(timespec="seconds"):
         return None
-    for post, sent in posts:
+    for post, sent in recent:
         # an issue with no matching edition was stamped with its own send time
         if stamp == sent or _match_edition(rows, {i["key"] for i in sent_items(post)}, sent) == stamp:
             return None
-    return f"the newest edition (finished {stamp}) isn't among the sent posts"
+    return f"the newest edition (finished {stamp}) isn't among the posts sent today"
 
 
 def sync_status(db_path: str, out_dir: Path) -> dict:

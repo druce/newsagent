@@ -4,7 +4,7 @@ Daily AI newsletter agent built as a Claude Code skill plugin (`newsagent:*`).
 
 Gathers headlines from ~18 sources, filters by AI-relevance via LLM, downloads + summarizes articles, drops stories already published in recent days, boosts stories with wide same-day coverage, scores via multi-axis ratings + Bradley-Terry pairwise battles, clusters by topic, and picks a diverse top-K (MMR with LLM noise-assignment and cluster-merge). You curate the picks on a local page, then `edition` drafts the issue in house style and imports it into a beehiiv draft for final human editing.
 
-**Status:** all build phases complete (`phase-0-complete` … `phase-8-complete`), plus curate / edition / fix / GUI since. 1,309 tests.
+**Status:** all build phases complete (`phase-0-complete` … `phase-8-complete`), plus curate / edition / fix / GUI since. 1,315 tests.
 
 **Design doc:** [CLAUDE_REFACTOR.md](CLAUDE_REFACTOR.md) (mostly historical) · **Conventions:** [CLAUDE.md](CLAUDE.md) · **House style:** [docs/style/](docs/style/)
 
@@ -61,7 +61,8 @@ Gathers headlines from ~18 sources, filters by AI-relevance via LLM, downloads +
 
 6. **`/newsagent:sync-sent`** — the one command after sending. It confirms that today's issue went
    out, syncs the database with what beehiiv sent, and starts posting the stories to Bluesky and X
-   in the background, without asking again. `--no-share` only syncs. Details under *Post the sent
+   in the background, without asking again. `--no-share` only syncs (those stories go out with the
+   next posting run, if that is within 36 hours). Details under *Post the sent
    issue to Bluesky + X*.
 
 The older Bluesky-based roundup (🦋 share → `/newsagent:bluesky` → `/newsagent:beehiiv`, or
@@ -644,7 +645,7 @@ newsagent/
 ├── agents/                   # section-drafter, section-critic, newsletter-critic
 ├── docs/style/               # style-guide, house-style, gold-headlines
 ├── tools/                    # check_batch.py, claude-gui.sh, gui-channel.mcp.json
-├── tests/                    # 1,309 tests
+├── tests/                    # 1,315 tests
 ├── config.yaml               # systemwide settings (blocked_domains)
 ├── sources.yaml              # source feeds
 ├── umap_reducer.pkl          # 400 MB pretrained UMAP (gitignored)

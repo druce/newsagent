@@ -46,6 +46,14 @@ OPTIONAL_STEPS: tuple[str, ...] = tuple(
     s for s, *_ in WORKFLOW_STEPS)[[s for s, *_ in WORKFLOW_STEPS].index(PIPELINE_END) + 1:]
 
 
+def full_hint(cleared: List[str], session_id: str) -> str:
+    """After clearing errors: a cleared draft/rewrite/send leaves a run that reads as finished
+    at select, so say how to go on with it. "" when no optional step was cleared."""
+    steps = [s for s in cleared if s in OPTIONAL_STEPS]
+    return (f"{', '.join(steps)} belongs to a full run. To go on: /newsagent:pipeline --resume "
+            f"{session_id} --full" if steps else "")
+
+
 def counted_steps(statuses: Dict[str, str]) -> List[str]:
     """Ids of the steps that count toward finishing a run, given each step's status: those
     through `select`, or all of them once an optional step has been started."""

@@ -294,6 +294,10 @@ If a step fails mid-run, the orchestrator aborts. To recover:
 # Then re-invoke /newsagent:pipeline --resume SID
 ```
 
+Repeat the original argument when resuming a `full` or `edition` run (`--resume SID full`):
+without it the run ends at `select`. After a failed draft, rewrite or send is cleared, the
+session reads as finished at `select`; `--resume SID full` picks it up at the cleared step.
+
 ### Gather halt (0-URL source)
 
 If `gather` reports `gather halted: N source(s) returned 0 URLs`, the run

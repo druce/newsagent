@@ -61,7 +61,8 @@ def test_recover_after_a_failed_draft_keeps_the_start_checkpoint(tmp_db):
     state.error_step("draft", "boom")
     state.save_checkpoint("draft")
     out = CliRunner().invoke(resume_cli, ["d", "--db", tmp_db]).output
-    assert "Cleared 1 error step(s): draft" in out and "finished at select" in out
+    assert "Cleared 1 error step(s): draft" in out
+    assert "--resume d --full" in out and "Nothing to resume" not in out
     at_start = NewsletterAgentState(session_id="d", db_path=tmp_db).load_from_db("start")
     assert at_start.get_step("gather").status == StepStatus.NOT_STARTED
     latest = NewsletterAgentState(session_id="d", db_path=tmp_db).load_latest_from_db()

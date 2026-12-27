@@ -473,3 +473,27 @@ def test_lock_holder(tmp_db):
     assert v2.lock_holder(tmp_db) == os.getpid()
     lock.close()
     assert v2.lock_holder(tmp_db) is None
+
+
+def test_running_bluesky_only_poster_is_not_said_to_cover_x(tmp_db, detach_env, monkeypatch):
+    _insert(tmp_db)
+    monkeypatch.setattr(v3, "lock_holder", lambda db: 4242)
+    monkeypatch.setattr(v3, "_command_of", lambda pid: "python -m lib.steps.bsky_share_v3 --no-x")
+    r = CliRunner().invoke(v3.cli, ["--db", tmp_db, "--detach"])
+    assert r.exit_code == 0 and "Bluesky only" in r.output
+
+
+def test_rate_limited_run_says_what_is_still_waiting_for_x(tmp_db, posts, cli_env, monkeypatch):
+    def limited(*a, **k):
+        raise BufferRateLimited("slow", retry_after=120)
+    monkeypatch.setattr(v3, "buffer_post", limited)
+    _insert(tmp_db), _insert(tmp_db)
+    assert "2 stories still waiting for X" in CliRunner().invoke(v3.cli, ["--db", tmp_db]).output
+
+
+def test_nothing_to_post_says_when_the_issue_is_outside_the_window(tmp_db, detach_env):
+    _insert(tmp_db, published_at=_ago(40))
+    out = CliRunner().invoke(v3.cli, ["--db", tmp_db, "--detach"]).output
+    assert "more than 36 hours ago" in out and "--hours" in out
+    _insert(tmp_db, bsky_status="posted", x_status="posted")
+    assert "more than" not in CliRunner().invoke(v3.cli, ["--db", tmp_db, "--detach"]).output

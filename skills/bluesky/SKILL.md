@@ -1,6 +1,6 @@
 ---
 name: bluesky
-description: Standalone Bluesky digest pipeline. Fetches recent posts from a Bluesky account, enriches with OG metadata and resized images, reorders by importance via LLM, and renders a flat HTML digest (post text linked to the article, source name appended) matching the legacy skynet.html format. Also generates punny headline rewrites as a separate artifact. Independent from the main 14-step newsletter pipeline.
+description: Standalone Bluesky digest pipeline. Fetches recent posts from a Bluesky account, enriches with OG metadata and resized images, reorders by importance via LLM, and renders a flat HTML digest (post text linked to the article, source name appended) matching the legacy skynet.html format. Also generates punny headline rewrites as a separate artifact. Independent from the main newsletter pipeline.
 ---
 
 # newsagent:bluesky

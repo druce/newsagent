@@ -5,7 +5,7 @@ import sys
 
 import click
 
-from lib.state import NewsletterAgentState, PIPELINE_END
+from lib.state import NewsletterAgentState, PIPELINE_END, full_hint
 
 
 @click.command()
@@ -29,6 +29,9 @@ def cli(session_id: str, db_path: str, no_clear: bool) -> None:
     click.echo(f"Session: {session_id}")
     if cleared:
         click.echo(f"Cleared {len(cleared)} error step(s): {', '.join(cleared)}")
+    if cur is None and (hint := full_hint(cleared, session_id)):
+        click.echo(hint)
+        return
     if cur is None:
         what = f"Complete: finished at {PIPELINE_END}." if state.ended_at_select() else "All steps complete."
         click.echo(f"{what} Nothing to resume.")

@@ -5,7 +5,7 @@ import sys
 
 import click
 
-from lib.state import NewsletterAgentState, StepStatus, WORKFLOW_STEPS
+from lib.state import NewsletterAgentState, StepStatus, WORKFLOW_STEPS, full_hint
 
 
 @click.command()
@@ -65,6 +65,8 @@ def cli(session_id: str, db_path: str, errors: bool, from_step: str | None,
 
     state.save_checkpoint(state.checkpoint_name())
     click.echo(f"Reset complete ({action}).")
+    if errors and state.ended_at_select() and (hint := full_hint(affected, session_id)):
+        click.echo(hint)
 
 
 if __name__ == "__main__":  # pragma: no cover

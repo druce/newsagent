@@ -110,7 +110,8 @@ cut before sending), stamped (sent, not stamped) and added (in the issue, not in
 and sets each sent story's `final_headline`/`final_order` (used by `bsky_share_v3`).
 Re-running is a no-op. Report the counts in one line and continue.
 
-If Chrome or the beehiiv login isn't available, tell the user the sync was skipped (stamps
+If the sync fails for any reason (no Chrome, not logged in to beehiiv, a dump or download that
+fails, an error from `--sync-sent`), tell the user the sync was skipped (stamps
 may count stories that were cut before sending) and continue with step 1. Don't wait for
 an answer: the scheduled 07:00 run has nobody watching.
 

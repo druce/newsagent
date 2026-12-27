@@ -15,8 +15,11 @@ Run it once the issue has actually gone out (not merely scheduled).
 | Argument | What it does |
 |---|---|
 | none | Everything below. **Running the command is the user's go-ahead to post: don't ask for a second confirmation.** |
-| `--no-share` | Steps 1–3 and the report. Never run step 4. |
+| `--no-share` | Steps 1–3 and the report. Never run step 4. This puts posting off, it doesn't cancel it: the stories go out with the next posting run within 36 hours, or right away if a poster is already running (step 3 prints a `note:`). Say so in the report. |
 | `edition` | For `newsagent:edition` step 0 only: steps 1–3 with the changes marked *edition*, then return to that skill. **Never run step 4: this mode must not post anything.** |
+
+*edition:* on **any** failure in steps 1–3, don't ask the user and don't stop the run: go back to
+the edition skill, which reports it and carries on at its Step 1. Nobody may be watching.
 
 Post only when this skill was run for that purpose, with no argument. If any step before 4
 fails or stops, step 4 doesn't run.
@@ -50,7 +53,7 @@ Any failure → tell the user which check failed and stop.
 Always pass the file from step 2.4 (never rely on the newest-file lookup).
 
 `--today` checks the dump first: an issue was sent today (or in the last 12 hours), and it is the
-newest edition. If not, it exits 1 with the reason and writes nothing → relay the reason
+newest edition; another post sent today doesn't count. If not, it exits 1 with the reason and writes nothing → relay the reason
 (scheduled but not out yet, usually) and **stop; don't post**. Never drop `--today` to get past
 it. If the user says the issue they sent isn't the one `/newsagent:edition` made, offer
 `--no-share` without `--today`; they can post afterwards with the step 4 command.
@@ -73,8 +76,12 @@ stop it. The list also carries stories an earlier run left unposted, if their is
 
 - `Poster started (pid N).` → go to the report.
 - `A poster is already running (pid N)` → fine, not an error: that one picks up the newly synced
-  stories itself. Don't start another.
+  stories itself. Don't start another. If it adds that it posts to Bluesky only, tell the user to
+  rerun the command once it's done.
 - `Nothing to post.` → everything already went out.
+- `Nothing to post: the newest synced issue was finished …` → **not posted**: it was finished too
+  long before it was sent. Relay the line and give the user the command with a larger `--hours`
+  (it also takes in older leftovers, so suggest `--dry-run` first).
 - An error (exit 1) → relay it. Nothing is being posted. Don't retry more than once.
 - `LONG bsky` / `LONG X` lines are information: the poster shortens those headlines (Bluesky 300
   characters, X 256 + URL). Don't stop for them.
@@ -88,5 +95,5 @@ ScheduleWakeup.
 - Issue title and sent time; cleared / stamped / added / headlines counts; any added URLs
 - The list of stories being posted, as printed (or "sync only, nothing posted" with `--no-share`)
 - How many stories, and how long that takes at one every 5 minutes (about 4 hours for 50)
-- The log path, and how to stop it: `kill N`. The story being posted finishes first. The step 4
+- The log path (its last lines say if any stories are still waiting for X), and how to stop it: `kill N`. The story being posted finishes first. The step 4
   command starts it again where it left off, up to 36 hours after the issue was finished.

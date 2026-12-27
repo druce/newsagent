@@ -363,3 +363,24 @@ def test_cli_sync_status(db, tmp_path, monkeypatch):
     sync_sent(db, _dump(*U[:3]), write=True)
     r = CliRunner().invoke(step.cli, ["--sync-status", "--db", db])
     assert r.exit_code == 0 and r.output.startswith("SYNCED")
+
+
+def test_a_special_post_today_does_not_stand_in_for_todays_issue(db):
+    """Yesterday's edition was sent yesterday; only an unrelated post went out today."""
+    for i in range(3):
+        _row(db, f"https://y.com/{i}", "2026-12-19T09:00:00")
+    dump = _dump(*[f"https://y.com/{i}" for i in range(3)], sent="2026-12-19T15:00:00Z")
+    dump["posts"] += _dump("https://sponsor.com/a", "https://sponsor.com/b")["posts"]
+    assert "2026-12-19T09:00:00" in not_sent_reason(db, dump, datetime(2026, 12, 20, 13, 0))
+
+
+def test_cli_sync_mentions_a_running_poster(db, tmp_path, monkeypatch):
+    import lib.steps.edition as step
+    monkeypatch.setattr(step, "_OUT", tmp_path)
+    _edition(db)
+    p = tmp_path / "sent.json"
+    p.write_text(json.dumps(_dump(*U[:3])))
+    args = ["--sync-sent", "--yes", "--sent-dump", str(p), "--db", db]
+    assert "poster" not in CliRunner().invoke(step.cli, args).output
+    monkeypatch.setattr(step, "lock_holder", lambda d: 4242)
+    assert "poster is running (pid 4242)" in CliRunner().invoke(step.cli, args).output

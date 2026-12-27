@@ -234,12 +234,15 @@ def _command_of(pid: int) -> str:
 
 
 def _already_running(pid: int) -> None:
-    if "lib.steps.bsky_share_v2" in _command_of(pid):
+    command = _command_of(pid)
+    if "lib.steps.bsky_share_v2" in command:
         raise click.ClickException(
             f"the old poster (bsky_share_v2, pid {pid}) is running and won't post these. "
             f"Stop it with: kill {pid}   then run this again.")
     click.echo(f"A poster is already running (pid {pid}); not starting another. It picks these "
                f"stories up by itself.\nStop it: kill {pid}")
+    if "--no-x" in command.split():
+        click.echo("It posts to Bluesky only: run this again once it's done to post to X.")
 
 
 def _detach(db_path: str, args: list[str]) -> None:
@@ -295,7 +298,12 @@ def cli(interval: int, hours: int, db_path: str, dry_run: bool, no_x: bool, deta
     chans = "Bluesky + X" if x else "Bluesky"
     click.echo(f"{len(todo)} to post since {since} ({chans}), every {interval}s.")
     if not todo:
-        click.echo("Nothing to post. (Run newsagent:sync-sent after the issue is sent.)")
+        newest = newest_final_stamp(db_path)
+        if newest and newest < since:
+            click.echo(f"Nothing to post: the newest synced issue was finished {newest}, more than "
+                       f"{hours} hours ago. To post what's left of it, pass a larger --hours.")
+        else:
+            click.echo("Nothing to post. (Run newsagent:sync-sent after the issue is sent.)")
         return
     if dry_run or detach:
         _list(db_path, todo, bool(x))
@@ -327,6 +335,11 @@ def cli(interval: int, hours: int, db_path: str, dry_run: bool, no_x: bool, deta
         lock.close()
     if stopper.stop:
         click.echo("\nStopped.")
+    waiting = sum(r["x_status"] == "none" and r["id"] not in skip
+                  for r in final_unposted(db_path, since)) if x and not stopper.stop else 0
+    if waiting:
+        click.echo(f"{waiting} {'story' if waiting == 1 else 'stories'} still waiting for X; "
+                   "rerun to post them.")
     if skip:
         n = len(skip)
         click.echo(f"{n} {'story' if n == 1 else 'stories'} left queued after network errors; "
