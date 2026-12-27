@@ -688,7 +688,7 @@ def test_edition_session_never_records(tmp_db, monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Edition cut review: mmr-kept.json + apply_keep_list
+# Edition round 1: mmr-kept.json + apply_keep_list
 # ---------------------------------------------------------------------------
 
 def _review_state(tmp_db, sid="s_rev"):
@@ -715,13 +715,13 @@ def test_mmr_writes_kept_order_and_clears_review_files(tmp_db, monkeypatch, tmp_
     state = _review_state(tmp_db)
     rd = Path("runs") / state.session_id
     rd.mkdir(parents=True)
-    (rd / "cut-review.json").write_text("{}")
+    (rd / "round1.json").write_text("{}")
     (rd / "final-cut.json").write_text("[]")
     _apply_reassignments_and_mmr(state, _assign(state), top_k=3, mmr_lambda=0.5)
     kept = json.loads((rd / "mmr-kept.json").read_text())
     assert kept == [r["id"] for r in state.newsletter_section_data]
     assert 5 in kept
-    assert not (rd / "cut-review.json").exists()
+    assert not (rd / "round1.json").exists()
     assert not (rd / "final-cut.json").exists()
     assert all("by" not in r for r in json.loads((rd / "mmr-cut.json").read_text()))
 
@@ -753,11 +753,11 @@ def test_apply_keep_list_rows_match_mmr_rows(tmp_db, monkeypatch, tmp_path):
     assert state.clusters == mmr_clusters
 
 
-def test_apply_keep_list_forces_pinned(tmp_db, tmp_path):
+def test_apply_keep_list_can_drop_pinned(tmp_db, tmp_path):
     from lib.steps.select import apply_keep_list
     state = _review_state(tmp_db)
     apply_keep_list(state, [0], [0, 5], tmp_path)
-    assert 5 in [r["id"] for r in state.newsletter_section_data]
+    assert [r["id"] for r in state.newsletter_section_data] == [0]
 
 
 def test_apply_keep_list_drops_empty_section(tmp_db, tmp_path):

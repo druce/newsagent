@@ -505,8 +505,8 @@ def _apply_reassignments_and_mmr(
     cut_dir.mkdir(parents=True, exist_ok=True)
     (cut_dir / "mmr-cut.json").write_text(json.dumps(cut, indent=2))
     (cut_dir / "mmr-kept.json").write_text(json.dumps(selected))
-    # A fresh MMR result invalidates any earlier editor review (edition cut review).
-    for stale in ("cut-review.json", "final-cut.json"):
+    # A fresh MMR result invalidates any earlier round 1 choices.
+    for stale in ("round1.json", "final-cut.json"):
         (cut_dir / stale).unlink(missing_ok=True)
 
     per_section = _set_sections(state, selected)
@@ -555,13 +555,13 @@ def _set_sections(state: NewsletterAgentState, selected: list[int]) -> dict[str,
 
 def apply_keep_list(state: NewsletterAgentState, keep: list[int], mmr_kept: list[int],
                     run_dir: Path) -> dict:
-    """Edition cut review: make `keep` (plus every pinned story) the selected list.
+    """Edition round 1: make `keep` the selected list.
 
     Order: MMR-kept stories in MMR order, then restored ones by rating. Writes
     run_dir/final-cut.json (every story not kept, `by` = "mmr" or "editor").
     Does not save state.
     """
-    keep_set = set(keep) | {i for i, h in enumerate(state.headline_data) if h.get("pinned")}
+    keep_set = set(keep)
     mmr_set = set(mmr_kept)
     rating = lambda i: -float(state.headline_data[i].get("rating", 0.0))  # noqa: E731
     selected = [i for i in mmr_kept if i in keep_set]

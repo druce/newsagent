@@ -1,11 +1,11 @@
 ---
 name: edition
-description: Draft today's newsletter issue in house style from the stories curated in the curate page (published_articles rows with selected=1, sessions since noon yesterday). Builds a synthetic edition session from the picks and runs the same steps as out/latest.html on it — cluster (UMAP + HDBSCAN + cluster naming), select (repechage, consolidate, reassign, global MMR top-75; hand-added stories are never cut), then a local review page where the editor checks/unchecks every story before drafting — then one Opus agent per section runs a write → critique → improve loop (kicker + one-sentence headline + source label + N alternative kickers, default 3, plus a section title and alts), and one Opus agent runs the whole-issue edit loop (issue order, copy edit against docs/style/, kicker de-duplication, subtitle). A candidate og:image is fetched for every item, the issue's stories are stamped as published, and out/edition-<stamp>.md is imported into a beehiiv draft via newsagent:finalize edition, where the editor edits it. Use after curating, when the user wants "the edition", "today's draft", or a house-style draft from their picks.
+description: Draft today's newsletter issue in house style from every rated story since noon yesterday that no earlier edition ran. Builds a synthetic edition session from them and runs the same steps as out/latest.html on it — cluster (UMAP + HDBSCAN + cluster naming), select (repechage, consolidate, reassign, global MMR pre-picks 50), then round 1: a local page where the editor picks the stories from their one-line and bullet summaries, before anything is written — then one Opus agent per section runs a write → critique → improve loop (kicker + one-sentence headline + source label + N alternative kickers, default 3, plus a section title and alts), and one Opus agent runs the whole-issue edit loop (issue order, copy edit against docs/style/, kicker de-duplication, subtitle). A candidate og:image is fetched for every item, the issue's stories are stamped as published, and out/edition-<stamp>.md is imported into a beehiiv draft via newsagent:finalize edition, where the editor edits it. Use after the pipeline, when the user wants "the edition", "today's draft", or a house-style draft. No separate curation is needed first.
 ---
 
 # newsagent:edition
 
-Turns the curated picks into an issue draft, using the latest.html pipeline's own
+Turns the day's rated stories into an issue draft, with the editor picking in round 1, using the latest.html pipeline's own
 `cluster` and `select` steps on a synthetic `edition-<stamp>` session. The docs that
 define the style live in `docs/style/`:
 - `style-guide.md`: voice, stance, joke targets, the be-funny rule
@@ -38,11 +38,12 @@ Pass both through to `--prepare`.
   without one of the prepare/apply flags shown (that is classic mode, which calls an
   engine in-process). Don't use ScheduleWakeup; rely on the agent completion
   notifications.
-- Every `select` call carries `--k 75 --no-record`. `--no-record` keeps select from
-  rewriting the curated `published_articles` rows (session, cat, selected); select also
-  forces it for any `edition-` session.
+- Every `select` call carries `--no-record`, which keeps select from rewriting the
+  `published_articles` rows (session, cat, selected); select also forces it for any
+  `edition-` session. Don't pass `--k`: for editions it comes from `curation.preselect` in
+  `config.yaml`.
 - Ignore the `Then run:`, `Next:` and `Dispatch …` hints that `cluster` and `select`
-  print (they omit `--k 75 --no-record` and name other models). Use this skill's
+  print (they omit `--no-record` and name other models). Use this skill's
   commands and models.
 
 ## Agent prompt template
@@ -110,11 +111,11 @@ may count stories that were cut before sending) and continue with step 1.
 .venv/bin/python -m lib.steps.edition --prepare [--kickers N] [--since SID]
 ```
 
-Prints `Session: <SID>  (<n> curated since <since>, <p> pinned, <t> with article text)`.
-It embeds every curated story (title + article body) the way `dedupe` does, so this
-takes a few seconds. Pinned = stories added by hand in curate; MMR never cuts them. If it
-reports no selected articles, stop and tell the user to curate first
-(`.venv/bin/python -m lib.steps.curate`).
+Prints `Session: <SID>  (<n> stories since <since>, <p> added by hand, <t> with article
+text)`. The pool is every rated story in the window, whatever the curate page says, minus
+stories an earlier edition ran; expect roughly 150–300. It embeds every story (title + article body) the way `dedupe` does, so this
+takes several seconds. MMR never cuts stories added by hand. If it reports no rated
+articles, stop and tell the user to run the pipeline first.
 
 ## Step 2: cluster (per `skills/cluster/SKILL.md`)
 
@@ -133,23 +134,23 @@ Dispatch ONE agent (`description: "Edition cluster names"`) on
 If apply reports `missing names` or `schema mismatch`, re-dispatch the agent and apply
 again.
 
-## Step 3: select, three rounds then apply (per `skills/select/SKILL.md`)
+## Step 3: select, three passes then apply (per `skills/select/SKILL.md`)
 
-Round 1, repechage (mines HDBSCAN noise for new themes):
+Pass 1, repechage (mines HDBSCAN noise for new themes):
 
 ```bash
-.venv/bin/python -m lib.steps.select --session SID --k 75 --no-record --prepare-repechage
+.venv/bin/python -m lib.steps.select --session SID --no-record --prepare-repechage
 ```
 
 One agent per printed batch, all in ONE message (`description: "Edition repechage NNN"`),
 `select-repechage-batches/batch-NNN.json` → `select-repechage-results/batch-NNN.json`.
 If it prints `No noise headlines; skipping repechage.` (zero batches), dispatch nothing and
-go straight to Round 2.
+go straight to Pass 2.
 
-Round 2, consolidate:
+Pass 2, consolidate:
 
 ```bash
-.venv/bin/python -m lib.steps.select --session SID --k 75 --no-record --prepare-consolidate
+.venv/bin/python -m lib.steps.select --session SID --no-record --prepare-consolidate
 ```
 
 ONE agent (`description: "Edition consolidate"`), `select-consolidate-batches/batch-000.json`
@@ -157,53 +158,55 @@ ONE agent (`description: "Edition consolidate"`), `select-consolidate-batches/ba
 
 If it prints `Phase B: no clusters to consolidate` (no batch is written), there were no
 HDBSCAN clusters and no repechage proposals, so no stories could be grouped. Stop here and
-report that to the user; do not continue to Round 3.
+report that to the user; do not continue to Pass 3.
 
-Round 3, reassign:
+Pass 3, reassign:
 
 ```bash
-.venv/bin/python -m lib.steps.select --session SID --k 75 --no-record --prepare-reassign
+.venv/bin/python -m lib.steps.select --session SID --no-record --prepare-reassign
 ```
 
 One agent per printed batch, all in ONE message (`description: "Edition reassign NNN"`),
 `select-reassign-batches/batch-NNN.json` → `select-reassign-results/batch-NNN.json`. This
-round uses `model: "haiku"`, as in the regular pipeline; every other round is Opus.
+pass uses `model: "haiku"`, as in the regular pipeline; every other round is Opus.
 
-Apply (global MMR top-75, pinned stories first; writes `runs/SID/mmr-cut.json`):
+Apply (global MMR, hand-added stories first; writes `runs/SID/mmr-cut.json`):
 
 ```bash
-.venv/bin/python -m lib.steps.select --session SID --k 75 --no-record --apply-results runs/SID
+.venv/bin/python -m lib.steps.select --session SID --no-record --apply-results runs/SID
 ```
 
-It must print `Skipped published_articles (--no-record).` If a round's prepare or the
+It must print `Skipped published_articles (--no-record).` If a pass's prepare or the
 apply reports a failing batch, re-dispatch only that batch and re-run the same command.
 
-## Step 3b: the editor reviews the cuts
+## Step 3b: round 1, the editor picks the stories
 
 ```bash
-.venv/bin/python -m lib.steps.edition --review-cuts SID
+.venv/bin/python -m lib.steps.edition --round1 SID
 ```
 
-Run it with `run_in_background: true`. It prints `Cut review: http://127.0.0.1:8768/`,
-opens that page, and blocks until the editor presses Done. The page lists every story in
-the pool by section, MMR's picks pre-checked, cut stories badged "cut by MMR", hand-added
-stories locked on, with a live count.
+Run it with `run_in_background: true`. It prints `Round 1: http://127.0.0.1:8768/`, opens
+that page, and blocks until the editor presses Done. The page lists every story in the pool
+by section with its one-line and bullet summaries. MMR's picks and hand-added stories are
+pre-checked. The editor can filter (all, selected, unselected, include low-rated), edit a
+story's line, URL or source, and add a story to a section. No kickers exist yet: they are
+written in Step 4, for the selected stories only.
 
-1. Tell the user the URL and to check/uncheck stories and press Done. End the turn. Don't
+1. Tell the user the URL and to pick stories and press Done. End the turn. Don't
    ScheduleWakeup; the task-completion notification resumes the run.
-2. On the notification, Read the task output. It must contain `Cut review applied:`.
+2. On the notification, Read the task output. It must contain `Round 1 applied:`.
    Relay that line (and the per-section counts), then go to Step 4.
-3. If the user says in chat to skip the review, stop the background task (TaskStop),
+3. If the user says in chat to skip round 1, stop the background task (TaskStop),
    say MMR's list stands, and go to Step 4.
 4. If it exits with `drafting already started`, tell the user and stop: the story list
    can only change by re-running from Step 3.
 5. The page process runs until Done; closing the tab doesn't end it. If the user wants
-   the page again, it is still at the same URL. If the user wants to give up on the
-   review, stop the task (TaskStop) — nothing changed — and go on with MMR's list.
-6. If it exits with `port 8768 is in use`, an earlier review is still running: stop that
+   the page again, it is still at the same URL.
+6. If it exits with `port 8768 is in use`, an earlier page is still running: stop that
    background task (TaskStop) and re-run the command.
 
-Re-opening the review before drafting starts from the previous choices.
+Every click is saved to `runs/SID/round1.json`, so re-running the command before drafting
+starts continues from the same choices. Re-running Step 3's apply clears them.
 
 ## Step 4: draft every section
 
@@ -255,11 +258,11 @@ Report to the user:
 - the `Images: N/M` line
 - the cluster, item and flag counts
 - the duplicate pairs from Step 4
-- the `Published:` and `Cut by MMR:` lines
+- the `Published:` and `Cut:` lines
 - every `note:` and `warning:` line (from Step 4 and Step 6)
 
 Editor notes are plain bullet lines, `- Label: text`: `Alt subtitles`, `Stories` (item
-count), `Note` and `Cut by MMR` (with the cut headlines) under the subtitle, `Alt titles`
+count) and `Note` under the subtitle, `Alt titles`
 under each heading, and `No image`, `Alt kickers`, `Flag`, `Possible duplicate` with each
 item. They go into the
 beehiiv draft as bulleted lists, so the editor reads them there and deletes them before

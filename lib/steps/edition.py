@@ -1,16 +1,16 @@
-"""newsagent:edition — draft today's issue in house style from the curated picks.
+"""newsagent:edition — draft today's issue in house style from stories the editor picks.
 
-Builds a synthetic `edition-<stamp>` session from the `published_articles` rows
-with selected=1 since noon yesterday (the curate page's window), runs the real
+Builds a synthetic `edition-<stamp>` session from every rated `published_articles` row
+since noon yesterday that no earlier edition ran, runs the real
 `cluster` and `select` steps on it, then one draft agent per section and one
 whole-issue agent (see skills/edition/SKILL.md):
 
     .venv/bin/python -m lib.steps.edition --sync-sent [--sent-dump PATH] [--yes]
     #   → first: published_at := what the recently SENT beehiiv issues carried
     .venv/bin/python -m lib.steps.edition --prepare [--kickers 3] [--since SID]
-    #   → Session: <SID>; then cluster + select (--k 75 --no-record) on SID
-    .venv/bin/python -m lib.steps.edition --review-cuts SID [--port 8768] [--no-open]
-    #   → review page: editor checks/unchecks every story; Done applies + exits
+    #   → Session: <SID>; then cluster + select (--no-record) on SID
+    .venv/bin/python -m lib.steps.edition --round1 SID [--port 8768] [--no-open]
+    #   → round 1 page: the editor picks stories; Done applies + exits
     .venv/bin/python -m lib.steps.edition --prepare-drafts SID
     #   → dispatch one Opus agent per runs/<SID>/edition-draft-batches/batch-NNN
     .venv/bin/python -m lib.steps.edition --apply-drafts SID
@@ -28,9 +28,9 @@ from pathlib import Path
 
 import click
 
-from lib.cut_review import drafting_started, start_server
-from lib.db import init_db
+from lib.appconfig import load_app_config
 from lib.curate import window_start
+from lib.db import init_db
 from lib.edition import (
     ISSUE_BATCHES,
     ISSUE_RESULTS,
@@ -46,6 +46,8 @@ from lib.edition_draft import (
 )
 from lib.edition_session import build_edition_session
 from lib.prompts._edition_common import load_style_docs
+from lib.review_server import start_review_server
+from lib.round1 import Round1App, drafting_started
 from lib.sent_sync import sync_sent
 from lib.state import NewsletterAgentState, StepStatus
 
@@ -98,9 +100,9 @@ def _prepare(db_path: str, now: datetime, since: str | None, kicker_count: int) 
     (run_dir / "edition.json").write_text(json.dumps(
         {"kicker_count": kicker_count, "since": since, "window_start_iso": window_iso},
         indent=1))
-    pinned = sum(1 for r in rows if r.get("manual"))
+    pinned = sum(1 for r in rows if r.get("manual") and r.get("selected"))
     texts = sum(1 for r in rows if r.get("text_path") and Path(r["text_path"]).is_file())
-    click.echo(f"Session: {sid}  ({len(rows)} curated since {since}, {pinned} pinned, "
+    click.echo(f"Session: {sid}  ({len(rows)} stories since {since}, {pinned} added by hand, "
                f"{texts} with article text)")
 
 
@@ -110,7 +112,7 @@ def _require_select(sid: str, db_path: str) -> NewsletterAgentState:
     if state is None or select is None or select.status != StepStatus.COMPLETE:
         raise click.ClickException(
             f"select is not complete for {sid}: run "
-            f"select --session {sid} --k 75 --no-record first")
+            f"select --session {sid} --no-record first")
     return state
 
 
@@ -124,24 +126,24 @@ def _prepare_drafts(sid: str, db_path: str) -> None:
     _echo_sections(paths)
 
 
-def _review_cuts(sid: str, db_path: str, port: int | None, open_browser: bool) -> None:
-    """Serve the cut review page; block until the editor presses Done (or Ctrl-C)."""
+def _round1(sid: str, db_path: str, port: int | None, open_browser: bool) -> None:
+    """Serve the round 1 page; block until the editor presses Done (or Ctrl-C)."""
     _require_select(sid, db_path)
     run_dir = _RUNS / sid
     if drafting_started(run_dir):
         raise click.ClickException(
             f"drafting already started for {sid}: re-run from select to change the "
             "story list")
-    port = port if port is not None else int(os.environ.get("CUT_REVIEW_PORT",
-                                                            str(_CUT_REVIEW_PORT)))
+    port = port if port is not None else int(os.environ.get("ROUND1_PORT", str(_ROUND1_PORT)))
+    app = Round1App(sid, db_path, run_dir, load_app_config().curation.min_rating)
     try:
-        server = start_server(sid, db_path, run_dir, port)
+        server = start_review_server(app, port)
     except OSError as exc:
         raise click.ClickException(
-            f"port {port} is in use ({exc.strerror}): an earlier --review-cuts may be "
+            f"port {port} is in use ({exc.strerror}): an earlier --round1 may be "
             "still running — stop it, or pass --port")
     url = f"http://127.0.0.1:{server.server_address[1]}/"
-    click.echo(f"Cut review: {url}  (press Done in the page)")
+    click.echo(f"Round 1: {url}  (press Done in the page)")
     if open_browser:
         webbrowser.open(url)
     try:
@@ -150,7 +152,7 @@ def _review_cuts(sid: str, db_path: str, port: int | None, open_browser: bool) -
         pass
     summary = server.applied_summary
     if summary is None:
-        click.echo("Cut review aborted; select's MMR list unchanged.")
+        click.echo("Round 1 stopped without Done; MMR list unchanged.")
         raise SystemExit(1)
     click.echo(summary["message"])
     for label, n in summary["sections"].items():
@@ -189,7 +191,7 @@ def _apply_issue(sid: str, db_path: str, now: datetime, no_images: bool) -> None
     errors, warnings = validate_issue_loop(result, batch)
     if errors:
         raise click.ClickException("issue result failed validation: " + "; ".join(errors))
-    cut_path = run_dir / "final-cut.json"  # the editor's cut review, when one was applied
+    cut_path = run_dir / "final-cut.json"  # the editor's round 1, when one was applied
     if not cut_path.exists():
         cut_path = run_dir / "mmr-cut.json"
     cut = [r for r in (json.loads(cut_path.read_text()) if cut_path.exists() else [])
@@ -201,7 +203,7 @@ def _apply_issue(sid: str, db_path: str, now: datetime, no_images: bool) -> None
         path, img_stats, stamped = apply_edit(
             run_dir, db_path, _OUT, now=now, images=not no_images,
             batches=ISSUE_BATCHES, results=ISSUE_RESULTS,
-            window_start_iso=meta["window_start_iso"], cut=cut, merge_notes=True,
+            window_start_iso=meta["window_start_iso"], merge_notes=True,
             pool_ids=pool_ids)
     except ValueError as exc:
         raise click.ClickException(str(exc))
@@ -247,9 +249,9 @@ def _sync_sent(db_path: str, dump_path: Path | None, write: bool) -> None:
         click.echo("Dry run — pass --yes to write.")
 
 
-_CUT_REVIEW_PORT = 8768
+_ROUND1_PORT = 8768
 
-_MODES = "--sync-sent, --prepare, --review-cuts, --prepare-drafts, --apply-drafts, --apply-edit"
+_MODES = "--sync-sent, --prepare, --round1, --prepare-drafts, --apply-drafts, --apply-edit"
 
 
 @click.command()
@@ -258,13 +260,13 @@ _MODES = "--sync-sent, --prepare, --review-cuts, --prepare-drafts, --apply-draft
 @click.option("--sent-dump", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None,
               help="With --sync-sent: the dump (default newest ~/Downloads/beehiiv-sent-*.json).")
 @click.option("--prepare", is_flag=True,
-              help="Build the edition session from the curated picks; prints Session: SID.")
-@click.option("--review-cuts", "review_cuts_sid", default=None, metavar="SID",
-              help="After select: page to check/uncheck every story; blocks until Done.")
+              help="Build the edition session from every rated story in the window; prints Session: SID.")
+@click.option("--round1", "round1_sid", default=None, metavar="SID",
+              help="After select: page to pick stories; blocks until Done.")
 @click.option("--port", default=None, type=int,
-              help="With --review-cuts: port (default $CUT_REVIEW_PORT or 8768).")
+              help="With --round1: port (default $ROUND1_PORT or 8768).")
 @click.option("--no-open", is_flag=True,
-              help="With --review-cuts: don't open the browser.")
+              help="With --round1: don't open the browser.")
 @click.option("--prepare-drafts", "prepare_drafts_sid", default=None, metavar="SID",
               help="After select: write one draft-loop batch per section.")
 @click.option("--apply-drafts", "apply_drafts_sid", default=None, metavar="SID",
@@ -280,13 +282,13 @@ _MODES = "--sync-sent, --prepare, --review-cuts, --prepare-drafts, --apply-draft
 @click.option("--no-images", is_flag=True,
               help="With --apply-edit: skip fetching a candidate image per item.")
 @click.option("--db", "db_path", default="newsletter_agent.db", show_default=True)
-def cli(sync_sent_flag: bool, sent_dump: Path | None, prepare: bool, review_cuts_sid: str | None, port: int | None, no_open: bool,
+def cli(sync_sent_flag: bool, sent_dump: Path | None, prepare: bool, round1_sid: str | None, port: int | None, no_open: bool,
         prepare_drafts_sid: str | None, apply_drafts_sid: str | None,
         apply_edit_sid: str | None, yes: bool,
         kicker_count: int, since: str | None,
         no_images: bool, db_path: str) -> None:
     """Draft the issue from published_articles picks (see skills/edition/SKILL.md)."""
-    modes = [sync_sent_flag, prepare, bool(review_cuts_sid), bool(prepare_drafts_sid), bool(apply_drafts_sid),
+    modes = [sync_sent_flag, prepare, bool(round1_sid), bool(prepare_drafts_sid), bool(apply_drafts_sid),
              bool(apply_edit_sid)]
     if sum(modes) != 1:
         raise click.UsageError(f"pass exactly one of {_MODES}")
@@ -298,8 +300,8 @@ def cli(sync_sent_flag: bool, sent_dump: Path | None, prepare: bool, review_cuts
         _sync_sent(db_path, sent_dump, yes)
     elif prepare:
         _prepare(db_path, now, since, kicker_count)
-    elif review_cuts_sid:
-        _review_cuts(review_cuts_sid, db_path, port, not no_open)
+    elif round1_sid:
+        _round1(round1_sid, db_path, port, not no_open)
     elif prepare_drafts_sid:
         _prepare_drafts(prepare_drafts_sid, db_path)
     elif apply_drafts_sid:

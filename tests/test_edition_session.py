@@ -57,13 +57,24 @@ def test_body_embedding_text(tmp_path):
     assert body_embedding_text("T", str(f), "fb") == "T\nfb"
 
 
-def test_pool_excludes_prior_edition_stamps_and_includes_same_window(tmp_db):
+def test_pool_is_every_rated_story_an_earlier_edition_did_not_run(tmp_db):
     _insert(tmp_db, url="A")
     _insert(tmp_db, url="B", published_at="2026-11-28T09:00")
     _insert(tmp_db, url="C", published_at="2026-11-29T09:10")
     _insert(tmp_db, url="D", selected=0)
+    _insert(tmp_db, url="E", selected=0, rating=None)            # never rated
+    _insert(tmp_db, url="F", manual=1, rating=None)              # added by hand
+    _insert(tmp_db, url="G", session_id="2026-11-28-07-00-00")   # before the window
     rows = pool_rows(tmp_db, SINCE, "2026-11-28T12:00:00")
-    assert {r["url"] for r in rows} == {"A", "C"}
+    assert {r["url"] for r in rows} == {"A", "C", "D", "F"}
+
+
+def test_hand_added_story_the_editor_deselected_is_not_pinned(tmp_db, embedded):
+    _insert(tmp_db, url="on", manual=1)
+    _insert(tmp_db, url="off", manual=1, selected=0)
+    sid, _ = build_edition_session(tmp_db, NOW, since=SINCE)
+    assert {h["url"]: h["pinned"] for h in _load(tmp_db, sid).headline_data} == {
+        "on": True, "off": False}
 
 
 def test_backfill_text_paths_from_agent_state(tmp_db):
@@ -123,7 +134,7 @@ def test_build_session_marks_start_through_rate_complete(tmp_db, embedded):
 
 def test_build_session_empty_pool_raises(tmp_db):
     init_db(tmp_db)
-    with pytest.raises(ValueError, match="no selected articles"):
+    with pytest.raises(ValueError, match="no rated articles"):
         build_edition_session(tmp_db, NOW)
 
 

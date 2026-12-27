@@ -78,7 +78,8 @@ Each engine accepts `reasoning_effort: int = 4` and maps it to provider-specific
   resolve (final URL) — the session-state record is removed but the `urls`
   row is kept for cross-session dedup. Distinct from per-source
   `include`/`exclude` in `sources.yaml`, which only apply to html sources.
-  Also `section_seeds`: standing section names (Nvidia, China, AI Safety and Risk, …), in
+  Also `curation` (`min_rating`, `preselect`, `max_items`: how an edition picks stories) and
+  `section_seeds`: standing section names (Nvidia, China, AI Safety and Risk, …), in
   guideline order, used by both the daily pipeline and `/edition`. Select's consolidate round
   takes them as a menu, not a checklist (seed name verbatim when a theme fits; merged or split
   per day). Rewrite's critique/improve and the edition issue prompts order sections by editorial
@@ -113,7 +114,8 @@ Every step is `.venv/bin/python -m lib.steps.<step>` (see `lib/steps/` for the l
 .venv/bin/python -m lib.steps.pipeline --resume SID
 .venv/bin/python -m lib.steps.pipeline --from cluster --session SID
 
-# Curation page: toggle published_articles.selected for sessions since noon yesterday;
+# Curation page (optional: /edition's round 1 offers every rated story, whatever this page
+# selected; stories added here carry over): toggle published_articles.selected for sessions since noon yesterday;
 # inline ✎ Edit (url / short_summary / site_name only), Delete, + Add story (latest session, cat Other);
 # hides unselected stories rated <= 1 unless --all
 .venv/bin/python -m lib.steps.curate   # http://127.0.0.1:8766/
@@ -124,13 +126,13 @@ Every step is `.venv/bin/python -m lib.steps.<step>` (see `lib/steps/` for the l
 .venv/bin/python -m lib.steps.gui      # http://127.0.0.1:8767/
 tools/claude-gui.sh                    # claude session connected to the GUI's chat/buttons
 
-# Issue draft from the curated picks (house style, docs/style/): /newsagent:edition
-# --prepare (synthetic edition-<stamp> session) → cluster → select --k 75 --no-record
-# → --review-cuts SID (editor review page) → --prepare-drafts SID (agents) → --apply-drafts SID (issue agent) → --apply-edit SID
+# Issue draft from every rated story since noon yesterday (house style, docs/style/): /newsagent:edition
+# --prepare (synthetic edition-<stamp> session) → cluster → select --no-record
+# (k = config.yaml curation.preselect) → --round1 SID (editor picks stories) → --prepare-drafts SID (agents) → --apply-drafts SID (issue agent) → --apply-edit SID
 # (renders + stamps published_at) → newsagent:finalize edition.
 .venv/bin/python -m lib.steps.edition --sync-sent [--yes]   # step 0: published_at := sent issues (dump via Chrome)
 .venv/bin/python -m lib.steps.edition --prepare [--kickers N]
-.venv/bin/python -m lib.steps.edition --review-cuts SID   # http://127.0.0.1:8768/ — check/uncheck every story, Done continues
+.venv/bin/python -m lib.steps.edition --round1 SID   # http://127.0.0.1:8768/ — pick stories; saves every click, Done continues
 
 # Install (Playwright browser is a separate step)
 .venv/bin/pip install -e ".[dev]"

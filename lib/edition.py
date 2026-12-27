@@ -174,7 +174,9 @@ def embed_missing_published(conn: sqlite3.Connection, ids: list[int]) -> int:
 
 def stamp_edition(db_path: str, issue_ids: list[int], window_start_iso: str,
                   now_iso: str, pool_ids: list[int] | None = None) -> dict:
-    """The edition is the publication: stamp `published_at` on the issue's rows, release
+    """The edition is the publication: stamp `published_at` on the issue's rows (and
+    mark them selected: crossdedupe reads only selected rows, and round 1 can pick a story
+    the pipeline did not), release
     rows an earlier edition run in this window stamped but this one dropped, and make
     sure stamped rows carry an embedding (crossdedupe skips rows without one).
     Release only touches POOL rows (`pool_ids`, this edition's own candidates) stamped
@@ -184,7 +186,7 @@ def stamp_edition(db_path: str, issue_ids: list[int], window_start_iso: str,
     marks = ",".join("?" for _ in ids)
     with sqlite3.connect(db_path) as conn:
         stamped = conn.execute(
-            f"UPDATE published_articles SET published_at=? WHERE id IN ({marks})",
+            f"UPDATE published_articles SET published_at=?, selected=1 WHERE id IN ({marks})",
             [now_iso, *ids]).rowcount if ids else 0
         pool = [int(i) for i in pool_ids or []]
         released = 0
@@ -203,7 +205,6 @@ def apply_edit(run_dir: Path, db_path: str, out_dir: Path,
                image_dir: Path = DEFAULT_IMAGE_DIR,
                batches: str = ISSUE_BATCHES, results: str = ISSUE_RESULTS,
                window_start_iso: str | None = None,
-               cut: list[dict] | None = None,
                merge_notes: bool = True,
                pool_ids: list[int] | None = None) -> tuple[Path, dict | None, dict | None]:
     """Validate the final edit, render markdown to out/edition-<stamp>.md.
@@ -212,8 +213,7 @@ def apply_edit(run_dir: Path, db_path: str, out_dir: Path,
     into `image_dir` and returns stats {"with", "total"}; image paths in the md are
     relative to out_dir. With `window_start_iso`, stamps/releases `published_at` via
     `stamp_edition` (releasing only `pool_ids`; None → no release) and returns its counts
-    as the third element. `cut` adds the MMR
-    cut-list note; `merge_notes=False` skips merge.json's possible-duplicate notes.
+    as the third element. `merge_notes=False` skips merge.json's possible-duplicate notes.
     """
     run_dir, out_dir = Path(run_dir), Path(out_dir)
     now = now or datetime.now()
@@ -232,7 +232,7 @@ def apply_edit(run_dir: Path, db_path: str, out_dir: Path,
         stats = {"with": sum(1 for p, _ in fetched.values() if p), "total": len(urls)}
     dupes = merge_duplicates(run_dir, issue)[0] if merge_notes else {}
     md = render_edition_md(issue, urls, now.strftime("AI Reading for %A %B %-d"),
-                           images=rel_images, dupes=dupes, cut=cut)
+                           images=rel_images, dupes=dupes)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"edition-{now:%Y-%m-%d-%H%M%S}.md"
@@ -284,8 +284,7 @@ def _item_line(it: dict, url: str) -> str:
 
 def render_edition_md(issue: dict, urls: dict[int, str], title: str,
                       images: dict[int, tuple[str | None, str]] | None = None,
-                      dupes: dict[int, list[str]] | None = None,
-                      cut: list[dict] | None = None) -> str:
+                      dupes: dict[int, list[str]] | None = None) -> str:
     """`images` maps item id → (path relative to the md file, "") or (None, reason).
     None (the default) emits no image lines at all. `dupes` maps item id → the
     merge step's possible-duplicate notes, one bullet each. Editor notes (alternatives,
@@ -293,16 +292,6 @@ def render_edition_md(issue: dict, urls: dict[int, str], title: str,
     out = [f"# {title}", issue["subtitle"].strip(),
            _note("Alt subtitles", " | ".join(issue["subtitle_alts"])),
            _note("Stories", str(sum(len(c["items"]) for c in issue["clusters"])))]
-    if cut and any("by" in row for row in cut):  # final-cut.json (edition cut review)
-        n_ed = sum(1 for row in cut if row.get("by") == "editor")
-        out.append(_note("Cut", f"{len(cut)} stories (MMR {len(cut) - n_ed}, editor {n_ed})"))
-        for row in cut:
-            tail = " (cut by editor)" if row.get("by") == "editor" else ""
-            out.append(_note("Cut", f'{row["title"]} ({row["cat"]}){tail}'))
-    elif cut:
-        out.append(_note("Cut by MMR", f"{len(cut)} stories"))
-        for row in cut:
-            out.append(_note("Cut", f'{row["title"]} ({row["cat"]})'))
     for note in issue.get("notes") or []:
         out.append(_note("Note", note))
     blocks = []

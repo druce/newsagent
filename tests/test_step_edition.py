@@ -8,6 +8,7 @@ from click.testing import CliRunner
 
 import lib.edition as edition_mod
 import lib.edition_session as es
+import lib.round1 as round1_mod
 import lib.steps.edition as step
 from lib.db import init_db
 from lib.state import NewsletterAgentState, StepStatus
@@ -36,6 +37,7 @@ def env(tmp_path, monkeypatch):
     fake = lambda texts: [[float(len(t)), 1.0] for t in texts]  # noqa: E731
     monkeypatch.setattr(es, "embed_texts", fake)
     monkeypatch.setattr(edition_mod, "embed_texts", fake)
+    monkeypatch.setattr(round1_mod, "embed_texts", fake)
     monkeypatch.setattr(step, "_RUNS", tmp_path / "runs")
     monkeypatch.setattr(step, "_OUT", tmp_path / "out")
     return tmp_path
@@ -92,7 +94,7 @@ def test_prepare_prints_session_and_writes_edition_json(tmp_db, env):
     _insert(tmp_db, url="https://a.com/2", manual=1, rating=None)
     res, sid = _prepare(tmp_db, "--kickers", "4")
     assert sid.startswith("edition-")
-    assert f"(2 curated since {SINCE}, 1 pinned, 0 with article text)" in res.output
+    assert f"(2 stories since {SINCE}, 1 added by hand, 0 with article text)" in res.output
     meta = json.loads((env / "runs" / sid / "edition.json").read_text())
     assert meta == {"kicker_count": 4, "since": SINCE, "window_start_iso": WINDOW_ISO}
 
@@ -100,7 +102,7 @@ def test_prepare_prints_session_and_writes_edition_json(tmp_db, env):
 def test_prepare_with_no_picks(tmp_db, env):
     init_db(tmp_db)
     res = CliRunner().invoke(step.cli, ["--prepare", "--since", SINCE, "--db", tmp_db])
-    assert res.exit_code == 1 and "no selected articles" in res.output
+    assert res.exit_code == 1 and "no rated articles" in res.output
 
 
 def test_prepare_migrates_old_shape_db(tmp_path, env):
@@ -113,7 +115,7 @@ def test_prepare_migrates_old_shape_db(tmp_path, env):
         c.execute("INSERT INTO published_articles (session_id, url, title, rating) "
                   "VALUES (?, 'https://a.com/1', 'T', 1.0)", (SID_IN,))
     res, sid = _prepare(db)
-    assert sid.startswith("edition-") and "1 curated" in res.output
+    assert sid.startswith("edition-") and "1 stories" in res.output
 
 
 def test_prepare_drafts_requires_select_complete(tmp_db, env):
@@ -121,7 +123,7 @@ def test_prepare_drafts_requires_select_complete(tmp_db, env):
     _, sid = _prepare(tmp_db)
     res = CliRunner().invoke(step.cli, ["--prepare-drafts", sid, "--db", tmp_db])
     assert res.exit_code != 0
-    assert f"select --session {sid} --k 75 --no-record" in res.output
+    assert f"select --session {sid} --no-record" in res.output
 
 
 def test_prepare_drafts_prints_batches(tmp_db, env):
@@ -174,7 +176,7 @@ def test_apply_edit_prints_published_and_cut_lines(tmp_db, env):
     assert "Cut by MMR: 1" in res.output
     assert "warning: critic never accepted the final issue" in res.output
     md = (env / "out" / "latest-edition.md").read_text()
-    assert "https://a.com/1" in md and "Cut story" in md and "No id" not in md
+    assert "https://a.com/1" in md and "Cut story" not in md and "No id" not in md
     with sqlite3.connect(tmp_db) as conn:
         assert conn.execute("SELECT published_at FROM published_articles WHERE id=?",
                             (a,)).fetchone()[0] is not None
@@ -211,6 +213,11 @@ def test_legacy_path_is_gone():
     assert res.exit_code == 2 and "No such option" in res.output
 
 
+def test_review_cuts_is_gone():
+    res = CliRunner().invoke(step.cli, ["--review-cuts", "S"])
+    assert res.exit_code == 2 and "No such option" in res.output
+
+
 def test_modes_mutually_exclusive():
     r = CliRunner()
     assert r.invoke(step.cli, []).exit_code == 2
@@ -218,27 +225,27 @@ def test_modes_mutually_exclusive():
     assert r.invoke(step.cli, ["--apply-drafts", "S", "--apply-edit", "S"]).exit_code == 2
 
 
-# ── --review-cuts ────────────────────────────────────────────────────────
+# ── --round1 ────────────────────────────────────────────────────────
 
-def test_review_cuts_requires_select_complete(tmp_db, env):
+def test_round1_requires_select_complete(tmp_db, env):
     _insert(tmp_db, url="https://a.com/1")
     _, sid = _prepare(tmp_db)
-    res = CliRunner().invoke(step.cli, ["--review-cuts", sid, "--db", tmp_db, "--no-open"])
+    res = CliRunner().invoke(step.cli, ["--round1", sid, "--db", tmp_db, "--no-open"])
     assert res.exit_code != 0 and "select is not complete" in res.output
 
 
-def test_review_cuts_refuses_after_drafting(tmp_db, env):
+def test_round1_refuses_after_drafting(tmp_db, env):
     a = _insert(tmp_db, url="https://a.com/1")
     _, sid = _prepare(tmp_db)
     _complete_select(tmp_db, sid, a)
     bd = env / "runs" / sid / "edition-draft-batches"
     bd.mkdir(parents=True)
     (bd / "batch-000.json").write_text("{}")
-    res = CliRunner().invoke(step.cli, ["--review-cuts", sid, "--db", tmp_db, "--no-open"])
+    res = CliRunner().invoke(step.cli, ["--round1", sid, "--db", tmp_db, "--no-open"])
     assert res.exit_code != 0 and "drafting already started" in res.output
 
 
-def test_review_cuts_runs_until_done(tmp_db, env, monkeypatch):
+def test_round1_runs_until_done(tmp_db, env, monkeypatch):
     a = _insert(tmp_db, url="https://a.com/1")
     _, sid = _prepare(tmp_db)
     _complete_select(tmp_db, sid, a)
@@ -246,29 +253,29 @@ def test_review_cuts_runs_until_done(tmp_db, env, monkeypatch):
 
     class _Fake:
         server_address = ("127.0.0.1", 9999)
-        applied_summary = {"message": "Cut review applied: 3 selected (MMR 2, +1 restored, "
-                                      "−0 dropped).", "sections": {"Chips": 3}}
+        applied_summary = {"message": "Round 1 applied: 3 of 5 selected (MMR 2, +1 added, "
+                                      "−0 removed).", "sections": {"Chips": 3}}
 
         class thread:  # noqa: N801
             @staticmethod
             def join(timeout=None):
                 return None
 
-    def fake_start(sid_, db_, run_dir, port):
-        seen.update(sid=sid_, port=port, run_dir=run_dir)
+    def fake_start(app, port):
+        seen.update(sid=app.sid, port=port, run_dir=app.run_dir, min_rating=app.min_rating)
         return _Fake()
 
-    monkeypatch.setattr(step, "start_server", fake_start)
-    monkeypatch.setenv("CUT_REVIEW_PORT", "8999")
-    res = CliRunner().invoke(step.cli, ["--review-cuts", sid, "--db", tmp_db, "--no-open"])
+    monkeypatch.setattr(step, "start_review_server", fake_start)
+    monkeypatch.setenv("ROUND1_PORT", "8999")
+    res = CliRunner().invoke(step.cli, ["--round1", sid, "--db", tmp_db, "--no-open"])
     assert res.exit_code == 0, res.output
     assert seen["sid"] == sid and seen["port"] == 8999
-    assert seen["run_dir"] == env / "runs" / sid
+    assert seen["run_dir"] == env / "runs" / sid and seen["min_rating"] == 1.5
     assert "http://127.0.0.1:9999/" in res.output
-    assert "Cut review applied: 3 selected" in res.output and "Chips: 3" in res.output
+    assert "Round 1 applied: 3 of 5 selected" in res.output and "Chips: 3" in res.output
 
 
-def test_review_cuts_exits_1_without_done(tmp_db, env, monkeypatch):
+def test_round1_exits_1_without_done(tmp_db, env, monkeypatch):
     a = _insert(tmp_db, url="https://a.com/1")
     _, sid = _prepare(tmp_db)
     _complete_select(tmp_db, sid, a)
@@ -282,8 +289,8 @@ def test_review_cuts_exits_1_without_done(tmp_db, env, monkeypatch):
             def join(timeout=None):
                 return None
 
-    monkeypatch.setattr(step, "start_server", lambda *a_, **k: _Fake())
-    res = CliRunner().invoke(step.cli, ["--review-cuts", sid, "--db", tmp_db, "--no-open"])
+    monkeypatch.setattr(step, "start_review_server", lambda *a_, **k: _Fake())
+    res = CliRunner().invoke(step.cli, ["--round1", sid, "--db", tmp_db, "--no-open"])
     assert res.exit_code == 1 and "MMR list unchanged" in res.output
 
 
@@ -306,10 +313,10 @@ def test_apply_edit_prefers_final_cut(tmp_db, env):
     assert res.exit_code == 0, res.output
     assert "Cut: 2 (MMR 1, editor 1)" in res.output
     md = (env / "out" / "latest-edition.md").read_text()
-    assert "Old cut" not in md and "- Cut: Editor cut (AI) (cut by editor)" in md
+    assert "Old cut" not in md and "Editor cut" not in md
 
 
-def test_review_cuts_port_in_use(tmp_db, env):
+def test_round1_port_in_use(tmp_db, env):
     import socket
     a = _insert(tmp_db, url="https://a.com/1")
     _, sid = _prepare(tmp_db)
@@ -318,7 +325,7 @@ def test_review_cuts_port_in_use(tmp_db, env):
         busy.bind(("127.0.0.1", 0))
         busy.listen()
         port = busy.getsockname()[1]
-        res = CliRunner().invoke(step.cli, ["--review-cuts", sid, "--db", tmp_db,
+        res = CliRunner().invoke(step.cli, ["--round1", sid, "--db", tmp_db,
                                             "--no-open", "--port", str(port)])
     assert res.exit_code != 0
     assert f"port {port} is in use" in res.output and "still running" in res.output

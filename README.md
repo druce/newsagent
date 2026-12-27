@@ -82,7 +82,7 @@ The older Bluesky-based roundup (🦋 share → `/newsagent:bluesky` → `/newsa
 | `newsagent:rewrite` | Whole-newsletter critic-optimizer + title generation. |
 | `newsagent:send` | Render HTML, write `out/<stamp>.html` + `out/latest.html`, email via Gmail. |
 | `newsagent:pipeline` | Top-level orchestrator for the 14 steps above. |
-| `newsagent:edition` | House-style issue draft from curated picks → `out/edition-<stamp>.md` → beehiiv draft. |
+| `newsagent:edition` | House-style issue draft from the stories you pick in round 1 → `out/edition-<stamp>.md` → beehiiv draft. |
 | `newsagent:finalize` | `finalize edition`: import `out/latest-edition.md` into beehiiv. No argument: run `bluesky` then `beehiiv`. Chrome/beehiiv-login pre-flight first; never falls back to a headless browser. |
 | `newsagent:cut` | Propose cuts from the live beehiiv draft (house-style §5, target 50 items). Read-only. |
 | `newsagent:fix` | Apply a pasted copy-edit fix list to the live beehiiv draft. |
@@ -226,7 +226,10 @@ Useful when developing, debugging, or wanting to inspect state between steps.
 .venv/bin/python -m lib.steps.rate --session demo-1 --no-email
 ```
 
-### Curate stories (pick for the newsletter)
+### Curate stories (optional)
+
+`/newsagent:edition` has its own story-picking page (round 1, below) that offers every rated
+story whatever is selected here. This page is for browsing, fixing or adding stories earlier.
 
 A local web page over the `published_articles` table: every article from sessions since
 noon of the previous calendar day, grouped by category (alphabetical, then "Other", then
@@ -252,25 +255,26 @@ to the URL's domain, and `selected=1`. A URL that already exists is rejected.
 Note: unselecting an article that the edition already stamped (`published_at`) also removes it
 from crossdedupe's "already published" set — your picks are the record of what went out.
 
-### Draft the issue from your picks (`/newsagent:edition`)
+### Pick stories and draft the issue (`/newsagent:edition`)
 
-After curating, `/newsagent:edition` drafts the issue in house style from the selected
-articles, using the same steps that build `out/latest.html`:
-1. `edition --prepare` builds a synthetic `edition-<stamp>` session from the picks
-   (re-embedding each story's title + article text).
-2. The real `cluster` and `select` steps run on it, with `select --k 75 --no-record`: global
-   MMR keeps 75 stories (stories you added by hand are never cut) and leaves your curated
-   rows untouched.
-3. One Opus agent per section runs a write → critique → improve loop: a section title (plus
+`/newsagent:edition` drafts the issue in house style from the stories you pick, using the same steps that build `out/latest.html`:
+1. `edition --prepare` builds a synthetic `edition-<stamp>` session from every rated
+   story since noon yesterday that no earlier edition ran (re-embedding each story's title + article text).
+2. The real `cluster` and `select` steps run on it, and global MMR
+   pre-picks `curation.preselect` stories (50 in `config.yaml`).
+3. Round 1 (`edition --round1`, http://127.0.0.1:8768/): you pick the stories from their
+   one-line and bullet summaries. Stories rated under `curation.min_rating` (1.5) are hidden
+   unless you ask for them. Every click is saved; Done continues.
+4. One Opus agent per section runs a write → critique → improve loop: a section title (plus
    N alternatives) and, per item, a kicker, a one-sentence headline, a source label and N
    alternative kickers. Likely cross-section duplicates are flagged, never merged.
-4. One Opus agent runs the whole-issue loop: issue order, copy edit, kicker de-duplication,
+5. One Opus agent runs the whole-issue loop: issue order, copy edit, kicker de-duplication,
    and the subtitle.
-5. `edition --apply-edit` fetches a candidate image for every item (the article's og:image,
+6. `edition --apply-edit` fetches a candidate image for every item (the article's og:image,
    resized to 600px wide, cached in `download/edition-images/`; missing ones show as
    `- No image: reason`), writes the md, and stamps the issue's stories as published
    (`published_at`), which is what `crossdedupe` suppresses later.
-6. `/newsagent:finalize edition` runs automatically and imports the md into a beehiiv
+7. `/newsagent:finalize edition` runs automatically and imports the md into a beehiiv
    draft (Chrome extension + beehiiv login required).
 
 Before anything else, `/newsagent:edition` syncs `published_at` with the issues beehiiv
@@ -279,8 +283,8 @@ sent posts through the Chrome extension). Stories cut in beehiiv before sending 
 and stories added in beehiiv are inserted as hand-added rows, so `crossdedupe` and the next
 edition only treat as "already run" what readers actually got.
 
-The output is `out/edition-<stamp>.md` (and `out/latest-edition.md`). Alternatives, flags,
-the MMR cut list and notes appear as `- Label: text` bullets, which become bulleted
+The output is `out/edition-<stamp>.md` (and `out/latest-edition.md`). Alternatives, flags
+and notes appear as `- Label: text` bullets, which become bulleted
 lists in the beehiiv draft; delete them there before sending. The style is defined by
 `docs/style/style-guide.md`, `gold-headlines.md` and `house-style.md`; edit those to
 change it.

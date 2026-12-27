@@ -247,6 +247,18 @@ def test_stamp_edition_stamps_issue_rows_and_embeds_missing(tmp_db, monkeypatch)
     assert calls == [["TB\nSB"]]
 
 
+def test_stamp_marks_restored_story_selected_so_crossdedupe_sees_it(tmp_db, monkeypatch):
+    from lib.db import PublishedArticle
+    _fake_embed(monkeypatch)
+    a = _insert(tmp_db, url="https://a.com/1", selected=0)
+    b = _insert(tmp_db, url="https://a.com/2", selected=0)
+    stamp_edition(tmp_db, [a], "2026-11-14T12:00:00", "2026-11-15T09:00:00")
+    with sqlite3.connect(tmp_db) as conn:
+        assert dict(conn.execute("SELECT id, selected FROM published_articles")) == {a: 1, b: 0}
+        seen = PublishedArticle.recent(conn, datetime(2026, 11, 14))
+    assert [r.id for r in seen] == [a]
+
+
 def test_stamp_rerun_releases_cut_rows(tmp_db, monkeypatch):
     _fake_embed(monkeypatch)
     ids = [_insert(tmp_db, url=f"https://a.com/{i}") for i in (1, 2, 3)]
@@ -280,16 +292,6 @@ def test_embed_missing_published_skips_existing(tmp_db, monkeypatch):
     assert _pa(tmp_db, a)[1] == "[9]"
 
 
-def test_render_includes_cut_list():
-    issue = {"subtitle": "S", "subtitle_alts": list("abcde"),
-             "clusters": [{**T, "cat": "A", "items": [_item(1)]}], "notes": []}
-    md = render_edition_md(issue, {1: "https://a.com/1"}, "T",
-                           cut=[{"title": "Dropped one", "cat": "Chips"}])
-    assert "- Cut by MMR: 1 stories" in md and "- Cut: Dropped one (Chips)" in md
-    assert md.index("- Stories:") < md.index("- Cut by MMR") < md.index("https://a.com/1")
-    assert "Cut by MMR" not in render_edition_md(issue, {1: "https://a.com/1"}, "T", cut=[])
-
-
 def test_apply_edit_reads_issue_loop_dirs(tmp_path, tmp_db, monkeypatch):
     _fake_embed(monkeypatch)
     a = _insert(tmp_db, url="https://a.com/1")
@@ -306,27 +308,14 @@ def test_apply_edit_reads_issue_loop_dirs(tmp_path, tmp_db, monkeypatch):
     (run_dir / "edition-issue-results" / "batch-000.json").write_text(json.dumps(result))
     (run_dir / "merge.json").write_text(json.dumps(
         {"duplicates": [{"ids": [a, b], "reason": "same"}]}))
-    cut = [{"title": "Gone", "cat": "Chips"}]
     path, stats, st = apply_edit(
         run_dir, tmp_db, tmp_path / "out", now=datetime(2026, 11, 15, 9, 0, 0),
         images=False, batches="edition-issue-batches", results="edition-issue-results",
-        window_start_iso="2026-11-14T12:00:00", cut=cut, merge_notes=False)
+        window_start_iso="2026-11-14T12:00:00", merge_notes=False)
     md = path.read_text()
     assert stats is None and st == {"stamped": 2, "released": 0, "embedded": 2}
-    assert "- Cut: Gone (Chips)" in md and "Possible duplicate" not in md
+    assert "- Cut" not in md and "Possible duplicate" not in md
     assert _pa(tmp_db, a)[0] == "2026-11-15T09:00:00"
-
-
-def test_render_cut_note_with_editor_rows():
-    cut = [{"title": "T1", "cat": "A", "by": "mmr"}, {"title": "T2", "cat": "B", "by": "editor"}]
-    md = render_edition_md(ISSUE, URLS, "T", cut=cut)
-    assert "- Cut: 2 stories (MMR 1, editor 1)" in md
-    assert "- Cut: T1 (A)\n" in md + "\n"
-    assert "- Cut: T2 (B) (cut by editor)" in md
-    assert "Cut by MMR" not in md
-    old = render_edition_md(ISSUE, URLS, "T", cut=[{"title": "T1", "cat": "A"},
-                                                   {"title": "T2", "cat": "B"}])
-    assert "- Cut by MMR: 2 stories" in old and "cut by editor" not in old
 
 
 def test_apply_edit_looks_up_urls_strips_tracking_and_places_images(tmp_db, tmp_path, monkeypatch):
