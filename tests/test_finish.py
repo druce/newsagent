@@ -144,3 +144,37 @@ def test_gc_leaves_the_issue_folder(run, go, tmp_path, monkeypatch):  # noqa: F8
     res = CliRunner().invoke(gc_cli, ["--db", run[0], "--older-than", "30", "--yes"])
     assert res.exit_code == 0, res.output
     assert not run[1].exists() and path.exists()
+
+
+def _url(db, i):
+    with sqlite3.connect(db) as conn:
+        return conn.execute("SELECT url FROM published_articles WHERE id=?", (i,)).fetchone()[0]
+
+
+def test_edited_link_is_rendered_and_stored(run, go, monkeypatch):  # noqa: F811
+    seen, fake = {}, fin.fetch_item_images
+    monkeypatch.setattr(fin, "fetch_item_images",
+                        lambda urls, cache_dir: seen.update(urls) or fake(urls, cache_dir=cache_dir))
+    app = _app(run)
+    app.edit({"id": 1, "field": "url", "value": "https://ap.org/new"})
+    app.done({})
+    md = go()["path"].read_text()
+    assert "(https://ap.org/new)" in md and "x.com/1)" not in md
+    assert seen[1] == "https://ap.org/new"  # the image comes from the new article
+    assert _url(run[0], 1) == "https://ap.org/new"  # sync-sent matches sent stories by URL
+    assert 1 in _stamps(run[0])
+    go()  # re-running is a no-op
+    assert _url(run[0], 1) == "https://ap.org/new"
+
+
+def test_edited_link_taken_since_round2_stops_finish(run, go, tmp_path):  # noqa: F811
+    app = _app(run)
+    app.edit({"id": 1, "field": "url", "value": "https://ap.org/new"})
+    app.done({})
+    with sqlite3.connect(run[0]) as conn:
+        conn.execute("INSERT INTO published_articles (id, session_id, url, title) "
+                     "VALUES (50, 's', 'https://ap.org/new', 'T50')")
+    with pytest.raises(ValueError, match="https://ap.org/new"):
+        go()
+    assert _stamps(run[0]) == {} and not (tmp_path / "out").exists()
+    assert _url(run[0], 1) == "https://x.com/1"

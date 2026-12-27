@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 
@@ -20,8 +21,8 @@ from lib.edition_images import DEFAULT_IMAGE_DIR, fetch_item_images
 from lib.issue_lint import autofix
 from lib.review_server import SavedChoices
 from lib.round1 import mmr_baseline
-from lib.round2 import (FINAL_FILE, WORK_FILE, digest, final_issue, load_issue, new_doc,
-                        open_flags, urls_by_id)
+from lib.round2 import (FINAL_FILE, WORK_FILE, digest, edited_urls, final_issue, load_issue,
+                        new_doc, open_flags, urls_by_id)
 from lib.state import NewsletterAgentState
 
 
@@ -49,6 +50,18 @@ def _picked_issue(state: NewsletterAgentState, run_dir: Path, urls: dict[int, st
     return final, work.get("fixes") or []
 
 
+def _store_links(db_path: str, links: dict[int, str]) -> None:
+    """Links edited in round 2 → published_articles, so `--sync-sent` (which matches by URL) and
+    cross-day dedup know each story by the link it ran with. All or none."""
+    with sqlite3.connect(db_path) as conn:
+        for rid, url in links.items():
+            try:
+                conn.execute("UPDATE published_articles SET url = ? WHERE id = ?", (url, rid))
+            except sqlite3.IntegrityError:
+                raise ValueError(f"story {rid}'s new link now belongs to another story: {url}. "
+                                 "Change it in --round2, press Done, and run --finish again") from None
+
+
 def _point_latest(out_dir: Path, path: Path) -> None:
     latest = out_dir / "latest-edition.md"
     if latest.is_symlink() or latest.exists():
@@ -72,6 +85,10 @@ def finish_issue(state: NewsletterAgentState, run_dir: Path, db_path: str, out_d
     urls = urls_by_id(db_path, kept)
     if gone := [i for i in kept if not urls.get(i)]:
         raise ValueError(f"no URL in published_articles for stories {gone} (deleted since round 1?)")
+    links = {i: u for i, u in edited_urls([it for c in final["clusters"] for it in c["items"]]).items()
+             if u != urls[i]}
+    _store_links(db_path, links)
+    urls.update(links)
     flags = open_flags(final, urls)
     issue, urls, fixes = autofix(final, urls)
     titles = [{"title": issue["clusters"][n]["title"], "text": t}

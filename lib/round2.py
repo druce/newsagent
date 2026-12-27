@@ -1,6 +1,6 @@
 """Edition round 2: the page where the editor makes the final pick from finished items.
 
-Each row is the item as it will be printed (kicker, headline, source) with alternate kickers
+Each row is the item as it will be printed (kicker, headline, source, link) with alternate kickers
 to swap in; section titles and the subtitle work the same way. Stories the issue edit left
 out and stories round 1 passed over can be brought back. Everything lives in one working
 document, runs/<SID>/round2.json, saved on every change; Done writes issue-final.json, which
@@ -16,10 +16,12 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 
 from lib.edition import ISSUE_BATCHES, ISSUE_RESULTS
 from lib.edition_draft import validate_issue_loop
-from lib.issue_lint import autofix, leftovers, live_flag, split_flag
+from lib.issue_lint import (autofix, leftovers, live_flag, split_flag,
+                            strip_tracking_params)
 from lib.review_server import BASE_JS, ReviewApp, ReviewError, SavedChoices
 from lib.state import NewsletterAgentState
 from lib.utilities import _strip_no_content
@@ -49,6 +51,11 @@ def urls_by_id(db_path: str, ids: list[int]) -> dict[int, str]:
     with sqlite3.connect(db_path) as conn:
         return dict(conn.execute(
             f"SELECT id, url FROM published_articles WHERE id IN ({','.join('?' for _ in ids)})", ids))
+
+
+def edited_urls(items: list[dict]) -> dict[int, str]:
+    """{story id: link} for the stories whose link was edited in round 2 (rows or final items)."""
+    return {int(it["id"]): it["url"] for it in items if it.get("url")}
 
 
 def digest(issue: dict) -> str:
@@ -118,7 +125,10 @@ def new_doc(result: dict, state: NewsletterAgentState, run_dir: Path, urls: dict
 
 def final_issue(doc: dict) -> dict:
     """The issue as the editor left it: selected stories in order, the rest of the edit's in `benched`."""
-    item = lambda r: {k: copy.deepcopy(r[k]) for k in _ITEM_KEYS}  # noqa: E731
+    def item(r: dict) -> dict:
+        out = {k: copy.deepcopy(r[k]) for k in _ITEM_KEYS}
+        return {**out, "url": r["url"]} if r.get("url") else out  # only an edited link
+
     return {
         "subtitle": doc["subtitle"], "subtitle_alts": doc["subtitle_alts"],
         "clusters": [{"cat": c["cat"], "title": c["title"], "title_alts": c["title_alts"], "items": items}
@@ -186,6 +196,18 @@ def _clean(value: object) -> str:
     return " ".join(value.split())
 
 
+def _link(value: str) -> str:
+    """A typed link without tracking parameters; ReviewError unless it's a web address."""
+    try:
+        parts = urlsplit(value)
+        ok = parts.scheme in ("http", "https") and bool(parts.hostname) and " " not in value
+    except ValueError:
+        ok = False
+    if not ok:
+        raise ReviewError(400, "the link must be a full address starting with http:// or https://")
+    return strip_tracking_params(value)
+
+
 def _set(d: dict, field: str, alts: str, was: str, value: str) -> None:
     """Type over a joke: the agents' original stays on offer, and nothing is offered twice."""
     d[field] = value
@@ -207,6 +229,7 @@ class Round2App(ReviewApp):
 
     def __init__(self, sid: str, db_path: str, run_dir: Path, max_items: int):
         self.sid, self.run_dir, self.max_items = sid, Path(run_dir), max_items
+        self.db_path = db_path
         result, self.warnings = load_issue(self.run_dir)
         state = NewsletterAgentState(session_id=sid, db_path=db_path).load_latest_from_db()
         if state is None:
@@ -226,16 +249,20 @@ class Round2App(ReviewApp):
 
     # reading
 
+    def _urls(self, doc: dict) -> dict[int, str]:
+        """Every story's link: the database's, or the one typed here."""
+        return {**self.urls, **edited_urls([r for c in doc["clusters"] for r in c["rows"]])}
+
     def model(self) -> dict:
-        d = self.doc
+        d, urls = self.doc, self._urls(self.doc)
         return {
             "subtitle": d["subtitle"], "subtitle_alts": d["subtitle_alts"], "max_items": self.max_items,
             "sections": [{"title": c["title"], "alts": c["title_alts"], "rows": [
                 {"id": r["id"], "kicker": r["kicker"], "summary": r["summary"], "source": r["source"],
-                 "alts": r["alt_kickers"], "url": self.urls.get(r["id"], ""), "note": r["note"],
+                 "alts": r["alt_kickers"], "url": urls.get(r["id"], ""), "note": r["note"],
                  "checked": r["checked"], "round1": r["origin"] != "round1"} for r in c["rows"]]}
                 for c in d["clusters"]],
-            "view": _view(d, self.urls)}
+            "view": _view(d, urls)}
 
     def page(self) -> str:
         data = json.dumps(self.model(), ensure_ascii=False).replace("<", "\\u003c")
@@ -252,7 +279,7 @@ class Round2App(ReviewApp):
         doc["at"] = datetime.now().isoformat(timespec="seconds")
         self.saved.save(doc)
         self.doc = doc
-        return {**extra, "view": _view(doc, self.urls)}
+        return {**extra, "view": _view(doc, self._urls(doc))}
 
     def _row(self, doc: dict, rid: object) -> tuple[dict, dict]:
         if isinstance(rid, int) and not isinstance(rid, bool):
@@ -261,6 +288,19 @@ class Round2App(ReviewApp):
                     if r["id"] == rid:
                         return c, r
         raise ReviewError(400, f"unknown story: {rid!r}")
+
+    def _check_link_free(self, doc: dict, rid: int, url: str) -> None:
+        """A link belongs to one story (published_articles.url is UNIQUE)."""
+        urls = self._urls(doc)
+        name = next((r["kicker"] or r["summary"] for c in doc["clusters"] for r in c["rows"]
+                     if r["id"] != rid and urls.get(r["id"]) == url), None)
+        if name is None:
+            with sqlite3.connect(self.db_path) as conn:
+                hit = conn.execute("SELECT COALESCE(short_summary, title, '') FROM published_articles "
+                                   "WHERE url = ? AND id != ?", (url, rid)).fetchone()
+            name = hit and (hit[0] or "(no headline)")
+        if name is not None:
+            raise ReviewError(409, f'that link already belongs to another story: "{name}"')
 
     def _section(self, doc: dict, n: object) -> dict:
         if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n < len(doc["clusters"]):
@@ -285,6 +325,10 @@ class Round2App(ReviewApp):
             if not value:
                 raise ReviewError(400, f"the {'headline' if field == 'summary' else 'source'} can't be empty")
             r[field] = value
+        elif field == "url":
+            value = _link(value)
+            self._check_link_free(doc, r["id"], value)
+            r["url"] = value
         else:
             raise ReviewError(400, f"unknown field: {field!r}")
         return self._save(doc, value=value, alts=r["alt_kickers"])
@@ -396,6 +440,9 @@ section{margin-top:28px}
 .bot .source{width:170px;flex:none}
 .top select{width:130px;flex:none}
 .link{flex:none;font-size:13px;color:#0366d6;padding-top:5px}
+.link button{font-size:12px;padding:1px 6px;margin-left:6px}
+.urlrow{margin-top:5px}
+.urlrow.shut{display:none}
 .alts{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
 .alts button{background:#e8eefc;border-color:#c5d2ef;color:#234;text-align:left}
 .note{margin-top:5px;font-size:12px;color:#666}
@@ -471,12 +518,13 @@ function field(tag, cls, value, path, at, label) {
 }
 function altsFor(f) {
   const h = f.closest('.row, section, #sub');
-  return f.matches('.summary, .source') ? null : $('.alts', h);
+  return f.matches('.summary, .source, .url') ? null : $('.alts', h);
 }
 function accept(f, j, value) {
   f.saved = j.value;
   // Only the newest save may touch the box: an earlier reply must not undo later typing.
   if (f.value === value && document.activeElement !== f) f.value = f.sent = j.value;
+  if (f.matches('.url')) $('.open', f.closest('.row')).href = j.value;
   const a = altsFor(f);
   if (a) alts(a, j.alts);
 }
@@ -490,7 +538,10 @@ function saveText(f) {
       f.classList.remove('unsaved');
       accept(f, j, value); paint(j.view);
       if (!$('.unsaved')) $('#err').textContent = '';
-    } catch (x) { f.classList.add('unsaved'); if (f.sent === value) f.sent = null; fail(x); }
+    } catch (x) {
+      f.classList.add('unsaved'); if (f.sent === value) f.sent = null; fail(x);
+      if (f.matches('.url')) f.parentElement.classList.remove('shut');  // keep the problem in view
+    }
   });
 }
 const act = (path, obj, ok, undo) => queue(async () => {
@@ -510,14 +561,18 @@ function rowEl(s) {
   const k = field('input', 'f kicker', s.kicker, '/edit', at('kicker'), 'Kicker');
   k.placeholder = 'kicker';
   const sel = el('select', 'sec'); sel.setAttribute('aria-label', 'Section');
+  const link = el('span', 'link'), urlrow = el('div', 'urlrow shut');
+  link.append(el('a', 'open', {href: s.url, target: '_blank', rel: 'noopener', textContent: 'open'}),
+              el('button', 'editlink', {type: 'button', textContent: 'edit link'}));
+  urlrow.append(field('input', 'f url', s.url, '/edit', at('url'), 'Link'));
   const top = el('div', 'top'), bot = el('div', 'bot'), main = el('div', 'body'), al = el('div', 'alts');
   top.append(k, sel, el('button', 'up', {type: 'button', textContent: '↑', title: 'Move up'}),
              el('button', 'down', {type: 'button', textContent: '↓', title: 'Move down'}));
   bot.append(field('textarea', 'f summary', s.summary, '/edit', at('summary'), 'Headline'),
              field('input', 'f source', s.source, '/edit', at('source'), 'Source'),
-             el('a', 'link', {href: s.url, target: '_blank', rel: 'noopener', textContent: 'open'}));
+             link);
   alts(al, s.alts);
-  main.append(top, bot, al);
+  main.append(top, bot, urlrow, al);
   if (s.note) main.append(el('div', 'note', {textContent: s.note}));
   main.append(el('div', 'hints'));
   r.append(b, main);
@@ -588,6 +643,8 @@ document.addEventListener('click', e => {
       f.value = f.sent = j.value; accept(f, j, j.value);
       if (!r && h !== sub) sectionNames();
     });
+  } else if (t.classList.contains('editlink')) {
+    if (!$('.urlrow', r).classList.toggle('shut')) $('.url', r).select();
   } else if (t.classList.contains('dismiss')) {
     act('/dismiss', {id: +r.dataset.id, key: t.value}, () => {});
   } else if (t.classList.contains('up')) move(r, {before: +near(r, 'previous').dataset.id});

@@ -291,7 +291,7 @@ from crossdedupe's "already published" set — your picks are the record of what
    with a reason; stories you added by hand are never left out.
 6. Round 2 (`edition --round2`, http://127.0.0.1:8769/): you make the final pick from the
    finished one-line items. Click an alternative kicker to swap it in or type your own; edit
-   headlines, sources, section titles and the subtitle in place; move stories; bring back
+   headlines, sources, links, section titles and the subtitle in place; move stories; bring back
    anything the edit or round 1 left out. Every change is saved; Done continues.
 7. `edition --finish` applies the mechanical style fixes (quotes, AI/US, money, AP dates, source
    labels, tracking parameters…), fetches a candidate image for every story (the article's

@@ -259,9 +259,11 @@ matters.
 Run it with `run_in_background: true`. It checks the Step 5 result, applies the automatic style
 fixes, prints `Round 2: http://127.0.0.1:8769/`, opens that page and blocks until the editor
 presses Done. Each row is one finished item: kicker (alternates one click away, or type a new
-one), headline, source, a section menu and up/down buttons. Section titles and the subtitle work
+one), headline, source, link ("edit link" opens it), a section menu and up/down buttons. Section titles and the subtitle work
 the same way. Stories the issue edit benched are there unchecked, with the reason; stories passed
-over in round 1 are under "not selected in round 1", with an empty kicker to type.
+over in round 1 are under "not selected in round 1", with an empty kicker to type. An edited link
+is written to `published_articles` by Step 7; change links here rather than in beehiiv, so
+`/newsagent:sync-sent` recognizes the story. A link another story already has is refused.
 
 1. Tell the user the URL and to make the final pick and press Done. End the turn. Don't
    ScheduleWakeup; the task-completion notification resumes the run.

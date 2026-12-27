@@ -280,3 +280,43 @@ def test_page_is_safe_and_shows_no_ratings_or_images(run):
     page = app.page()
     assert "</script><b>" not in page and "<img" not in page and "rating" not in page.lower()
     assert "Kicker 2" in page and "https://x.com/2" in page
+
+
+# ── editing a story's link ───────────────────────────────────────────────────
+
+def test_edit_url_survives_restart_and_reaches_final(run):
+    app = _app(run)
+    res = app.edit({"id": 1, "field": "url", "value": " https://ap.org/story?utm_source=x&id=7 "})
+    assert res["value"] == "https://ap.org/story?id=7"  # tracking parameters go right away
+    again = _app(run)
+    assert _rows(again)[1]["url"] == "https://ap.org/story?id=7"
+    assert _rows(again)[2]["url"] == "https://x.com/2"
+    again.done({})
+    items = {i["id"]: i for c in _final(run)["clusters"] for i in c["items"]}
+    assert items[1]["url"] == "https://ap.org/story?id=7" and "url" not in items[2]
+    with sqlite3.connect(run[0]) as conn:  # the database waits for --finish
+        assert conn.execute("SELECT url FROM published_articles WHERE id=1").fetchone()[0] == "https://x.com/1"
+
+
+@pytest.mark.parametrize("value", ["", "ap.org/story", "javascript:alert(1)", "https://", "https://a.com/b c"])
+def test_edit_url_rejects_bad_links(run, value):
+    app = _app(run)
+    assert _err(app.edit, {"id": 1, "field": "url", "value": value}).status == 400
+    assert _rows(app)[1]["url"] == "https://x.com/1"
+
+
+def test_edit_url_rejects_another_storys_link(run):
+    app = _app(run)
+    e = _err(app.edit, {"id": 1, "field": "url", "value": "https://x.com/9"})
+    assert e.status == 409 and "line 9" in str(e)
+    app.edit({"id": 1, "field": "url", "value": "https://ap.org/new"})
+    e = _err(app.edit, {"id": 2, "field": "url", "value": "https://ap.org/new"})  # not in the database yet
+    assert e.status == 409 and "Kicker 1" in str(e)
+    # its own link, and going back to the original, are fine
+    app.edit({"id": 1, "field": "url", "value": "https://ap.org/new"})
+    assert app.edit({"id": 1, "field": "url", "value": "https://x.com/1"})["value"] == "https://x.com/1"
+
+
+def test_page_has_a_link_editor(run):
+    page = _app(run).page()
+    assert "edit link" in page and "at('url')" in page
