@@ -1,20 +1,25 @@
 ---
 name: sync-sent
-description: End-of-run step after sending today's beehiiv issue. Dumps the issues beehiiv actually sent (via the Claude Chrome extension), syncs published_articles with them (published_at, plus each story's final headline "Kicker: headline" and its position in the issue), and previews what lib.steps.bsky_share_v3 will post to Bluesky and X (via Buffer), flagging over-length headlines. Use when the user says they sent the issue, "after sending", "sync sent", "post the issue to bluesky/X/twitter", or "end of run". Also the dump procedure that newsagent:edition step 0 uses. Read-only in beehiiv; never posts.
+description: The one command to run after sending today's beehiiv issue. Confirms via the Claude Chrome extension that today's issue went out (stops if not), syncs published_articles with what beehiiv sent (published_at, plus each story's final headline "Kicker: headline" and its position), saves the issue as sent, then starts posting its stories to Bluesky and X (via Buffer) in the background, one every 5 minutes, WITHOUT asking again. Running it is the go-ahead to post. `--no-share` syncs only. The `edition` argument, used by newsagent:edition step 0, only dumps and syncs, and never posts. Use when the user says they sent the issue, "after sending", "sync sent", "post the issue to bluesky/X/twitter", or "end of run"; if they only want the sync, use `--no-share`. Read-only in beehiiv.
 compatibility: Requires the Claude Chrome extension AND a logged-in app.beehiiv.com session. No headless fallback — if Chrome is unavailable this skill reports failure and stops.
 ---
 
 # newsagent:sync-sent
 
 ```
-Chrome pre-flight → dump sent issues → edition --sync-sent --yes → bsky_share_v3 --dry-run → report
+Chrome pre-flight → dump sent issues → edition --sync-sent --today --yes → bsky_share_v3 --detach → report
 ```
 
-Run it once the issue has actually gone out (not merely scheduled). It writes only
-`published_articles` (through `--sync-sent`) and posts nothing; the user starts the poster.
+Run it once the issue has actually gone out (not merely scheduled).
 
-**Arguments:** none. `edition` (used by `newsagent:edition` step 0) = dump the last 7 days
-with `ck.startSent(7)`, skip the "sent in the last 36h" check in step 2 and skip steps 4–5.
+| Argument | What it does |
+|---|---|
+| none | Everything below. **Running the command is the user's go-ahead to post: don't ask for a second confirmation.** |
+| `--no-share` | Steps 1–3 and the report. Never run step 4. |
+| `edition` | For `newsagent:edition` step 0 only: steps 1–3 with the changes marked *edition*, then return to that skill. **Never run step 4: this mode must not post anything.** |
+
+Post only when this skill was run for that purpose, with no argument. If any step before 4
+fails or stops, step 4 doesn't run.
 
 ## 1. Chrome pre-flight
 
@@ -29,40 +34,59 @@ Any failure → tell the user which check failed and stop.
 1. `navigate` the tab to `https://app.beehiiv.com/posts`.
 2. In `javascript_tool`, paste `skills/beehiiv/scripts/beehiiv_browser.js`, then
    `skills/check/scripts/dump_draft.js`, then call `ck.startSent(2)` → `'started'`.
+   *edition:* `ck.startSent(7)`.
 3. `JSON.stringify(ck.sentStatus())` until `done: true` (wait 2s between tries). An `error`
    means the tab isn't logged in: ask the user to log in to beehiiv, then retry.
-4. If no listed post has a `sent_at` within the last 36 hours → stop: "today's issue isn't
-   sent yet (still scheduled?) — re-run /newsagent:sync-sent after it goes out."
-5. `JSON.stringify(ck.download())` → `{file}` (`~/Downloads/beehiiv-sent-<stamp>.json`).
+4. `JSON.stringify(ck.download())` → `{file}` (`~/Downloads/beehiiv-sent-<stamp>.json`).
 
-## 3. Sync
+## 3. Confirm it went out, and sync
 
 ```bash
-.venv/bin/python -m lib.steps.edition --sync-sent --yes --sent-dump <file>
+.venv/bin/python -m lib.steps.edition --sync-sent --today --yes --sent-dump <file>
 ```
 
-Always pass the file from step 2.5 (never rely on the newest-file lookup). Per sent issue it
-prints the matched edition and how many rows it cleared (rendered, cut before sending),
-stamped (sent, not stamped), added (stories added in beehiiv → `manual=1` rows, each listed)
-and how many `final_headline`/`final_order` values it set. Re-running is a no-op.
+*edition:* leave out `--today`.
 
-## 4. Preview
+Always pass the file from step 2.4 (never rely on the newest-file lookup).
+
+`--today` checks the dump first: an issue was sent today (or in the last 12 hours), and it is the
+newest edition. If not, it exits 1 with the reason and writes nothing → relay the reason
+(scheduled but not out yet, usually) and **stop; don't post**. Never drop `--today` to get past
+it. If the user says the issue they sent isn't the one `/newsagent:edition` made, offer
+`--no-share` without `--today`; they can post afterwards with the step 4 command.
+
+Per sent issue it prints the matched edition and how many rows it cleared (finished, cut before
+sending), stamped (sent, not stamped), added (stories added in beehiiv → `manual=1` rows, each
+listed) and how many `final_headline`/`final_order` values it set. It also saves the issue as
+sent to its folder, `out/editions/<stamp>/sent.json`. Re-running is a no-op.
+
+## 4. Start posting (no argument only)
 
 ```bash
-.venv/bin/python -m lib.steps.bsky_share_v3 --dry-run
+.venv/bin/python -m lib.steps.bsky_share_v3 --detach
 ```
 
-One line per story in posting order: issue position, pending channels (`[bsky,x]`), the
-headline, and `LONG bsky (n chars, truncated)` / `LONG X (…)` flags (Bluesky 300, X 256 +
-URL). `X disabled` means `BUFFER_API_KEY` / `BUFFER_CHANNEL_ID` aren't set.
+It lists every story it will post, in order, then starts the poster in the background and returns
+in a few seconds. The poster is its own process: closing this session or the terminal doesn't
+stop it. The list also carries stories an earlier run left unposted, if their issue is under
+36 hours old; those are marked `(earlier issue, <date>)` and go first.
 
-## 5. Report (≤ 5 lines)
+- `Poster started (pid N).` → go to the report.
+- `A poster is already running (pid N)` → fine, not an error: that one picks up the newly synced
+  stories itself. Don't start another.
+- `Nothing to post.` → everything already went out.
+- An error (exit 1) → relay it. Nothing is being posted. Don't retry more than once.
+- `LONG bsky` / `LONG X` lines are information: the poster shortens those headlines (Bluesky 300
+  characters, X 256 + URL). Don't stop for them.
+- `X disabled` means `BUFFER_API_KEY` / `BUFFER_CHANNEL_ID` aren't set; Bluesky still gets posted.
 
-Issue title + sent time; cleared / stamped / added / headlines counts; any added URLs;
-stories to post; every LONG line verbatim. End with:
+Don't run it with `run_in_background`, don't wait for the posting to finish, and never use
+ScheduleWakeup.
 
-> To post (one story every 5 min to Bluesky + X, ~4h for 50): `.venv/bin/python -m lib.steps.bsky_share_v3`
+## 5. Report (short)
 
-Do **not** start the poster (it runs for hours; the user runs it in a terminal), and never
-use ScheduleWakeup. To shorten a LONG headline first:
-`UPDATE published_articles SET final_headline='…' WHERE url='…';`
+- Issue title and sent time; cleared / stamped / added / headlines counts; any added URLs
+- The list of stories being posted, as printed (or "sync only, nothing posted" with `--no-share`)
+- How many stories, and how long that takes at one every 5 minutes (about 4 hours for 50)
+- The log path, and how to stop it: `kill N`. The story being posted finishes first. The step 4
+  command starts it again where it left off, up to 36 hours after the issue was finished.

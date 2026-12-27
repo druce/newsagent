@@ -1,11 +1,18 @@
 """lib/steps/bsky_share_v3.py — post the sent issue's final headlines to Bluesky + X (Buffer)."""
+import fcntl
+import os
+import signal
 import sqlite3
+import subprocess
+import sys
+import textwrap
 from datetime import datetime, timedelta
 
 import httpx
 import pytest
 from click.testing import CliRunner
 
+import lib.steps.bsky_share_v2 as v2
 import lib.steps.bsky_share_v3 as v3
 from lib.buffer_api import BufferError, BufferRateLimited
 from lib.db import init_db
@@ -36,6 +43,15 @@ def _row(db, rid):
     with sqlite3.connect(db) as c:
         c.row_factory = sqlite3.Row
         return dict(c.execute("SELECT * FROM published_articles WHERE id=?", (rid,)).fetchone())
+
+
+@pytest.fixture(autouse=True)
+def _never_start_the_real_poster(monkeypatch, tmp_path):
+    """.env holds live credentials: --detach must never launch the real thing from a test."""
+    def refuse(args):
+        raise AssertionError(f"test tried to start the real poster: {args}")
+    monkeypatch.setattr(v3, "_poster_command", refuse)
+    monkeypatch.setattr(v3, "_LOG_DIR", tmp_path / "logs")
 
 
 @pytest.fixture
@@ -299,3 +315,161 @@ def test_cli_network_error_moves_on_and_leaves_row_queued(tmp_db, xposts, cli_en
     assert _row(tmp_db, a)["bsky_status"] == "none" and _row(tmp_db, a)["x_status"] == "posted"
     assert _row(tmp_db, b)["bsky_status"] == "posted"
     assert "network error" in r.output and "1 story left queued" in r.output
+
+
+# ── stopping: `kill PID` never loses track of a live post ────────────────
+
+def test_sigterm_during_a_post_finishes_that_story_then_stops(tmp_db, xposts, cli_env, monkeypatch):
+    a, b = _insert(tmp_db), _insert(tmp_db)
+
+    def killed_mid_post(session, item, image_dir):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return "at://x/1"
+    monkeypatch.setattr(v3, "post_item", killed_mid_post)
+    before = signal.getsignal(signal.SIGTERM)
+    r = CliRunner().invoke(v3.cli, ["--db", tmp_db])
+    assert r.exit_code == 0 and "Stopped" in r.output
+    assert (_row(tmp_db, a)["bsky_status"], _row(tmp_db, a)["x_status"]) == ("posted", "posted")
+    assert _row(tmp_db, b)["bsky_status"] == "none" and cli_env["sleeps"] == []
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_sigterm_while_waiting_stops_at_once(tmp_db, posts, xposts, cli_env, monkeypatch):
+    _insert(tmp_db), _insert(tmp_db)
+    monkeypatch.setattr(v3.time, "sleep", lambda s: os.kill(os.getpid(), signal.SIGTERM))
+    r = CliRunner().invoke(v3.cli, ["--db", tmp_db])
+    assert r.exit_code == 0 and "Stopped" in r.output and len(posts) == 1
+
+
+def test_sigterm_during_login_posts_nothing(tmp_db, posts, cli_env, monkeypatch):
+    _insert(tmp_db)
+    monkeypatch.setattr(v3, "bsky_login", lambda u, s: os.kill(os.getpid(), signal.SIGTERM) or {})
+    r = CliRunner().invoke(v3.cli, ["--db", tmp_db])
+    assert r.exit_code == 0 and posts == []
+
+
+# ── --detach ─────────────────────────────────────────────────────────────
+
+def _stub(monkeypatch, tmp_path, body):
+    """Make --detach launch a stub script instead of the poster; returns the args it was given."""
+    script = tmp_path / "stub.py"
+    script.write_text(textwrap.dedent(body))
+    got = []
+
+    def command(args):
+        got.append(args)
+        return [sys.executable, "-u", str(script), *args]
+    monkeypatch.setattr(v3, "_poster_command", command)
+    return got
+
+
+RUNS_ON = f"""
+    import time
+    print({v3.READY!r}, flush=True)
+    time.sleep(60)
+"""
+
+
+@pytest.fixture
+def detach_env(monkeypatch):
+    for k in ("BSKY_USERNAME", "BSKY_SECRET", "BUFFER_API_KEY", "BUFFER_CHANNEL_ID"):
+        monkeypatch.setenv(k, "x")
+
+
+def _pid(output):
+    return int(output.split("pid ")[1].split(")")[0].split(",")[0])
+
+
+def test_detach_lists_then_starts_a_poster_of_its_own(tmp_db, tmp_path, posts, xposts, detach_env, monkeypatch):
+    _insert(tmp_db, final_headline="Kick: one")
+    got = _stub(monkeypatch, tmp_path, RUNS_ON)
+    r = CliRunner().invoke(v3.cli, ["--db", tmp_db, "--detach", "--no-x", "--hours", "20", "--interval", "7"])
+    assert r.exit_code == 0, r.output
+    pid = _pid(r.output)
+    try:
+        assert "Kick: one" in r.output and f"kill {pid}" in r.output
+        assert str(tmp_path / "logs" / "bsky-share-") in r.output
+        assert os.getsid(pid) == pid != os.getsid(0)   # closing the terminal can't reach it
+        assert got == [["--db", tmp_db, "--interval", "7", "--hours", "20", "--no-x"]]
+        assert posts == [] and xposts == []
+    finally:
+        os.kill(pid, signal.SIGKILL)
+
+
+def test_detached_poster_outlives_the_process_that_started_it(tmp_path):
+    script = tmp_path / "stub.py"
+    script.write_text("import time; time.sleep(60)")
+    code = (f"import sys; from pathlib import Path; import lib.steps.bsky_share_v3 as v3\n"
+            f"v3._poster_command = lambda args: [sys.executable, {str(script)!r}]\n"
+            f"print(v3.start_detached([], Path({str(tmp_path / 'x.log')!r})).pid)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    pid = int(out.stdout)
+    os.kill(pid, 0)          # still there after its parent exited
+    os.kill(pid, signal.SIGKILL)
+
+
+def test_detach_while_a_poster_runs_starts_nothing(tmp_db, posts, detach_env):
+    _insert(tmp_db)
+    with open(v2.lock_path(tmp_db), "w") as held:
+        held.write(str(os.getpid()))
+        held.flush()
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r = CliRunner().invoke(v3.cli, ["--db", tmp_db, "--detach"])   # the real command would raise
+    assert r.exit_code == 0, r.output
+    assert "already running" in r.output and f"kill {os.getpid()}" in r.output
+
+
+def test_detach_while_the_old_v2_poster_runs_is_an_error(tmp_db, detach_env, monkeypatch):
+    _insert(tmp_db)
+    monkeypatch.setattr(v3, "lock_holder", lambda db: 4242)
+    monkeypatch.setattr(v3, "_command_of", lambda pid: "python -m lib.steps.bsky_share_v2")
+    r = CliRunner().invoke(v3.cli, ["--db", tmp_db, "--detach"])
+    assert r.exit_code == 1 and "bsky_share_v2" in r.output and "kill 4242" in r.output
+
+
+def test_detach_with_nothing_to_post_starts_nothing(tmp_db, detach_env):
+    init_db(tmp_db)
+    r = CliRunner().invoke(v3.cli, ["--db", tmp_db, "--detach"])
+    assert r.exit_code == 0 and "Nothing to post" in r.output
+
+
+def test_detach_without_credentials_starts_nothing(tmp_db, detach_env, monkeypatch):
+    _insert(tmp_db)
+    monkeypatch.delenv("BSKY_SECRET")
+    r = CliRunner().invoke(v3.cli, ["--db", tmp_db, "--detach"])
+    assert r.exit_code == 1 and "BSKY_SECRET" in r.output
+
+
+def test_detach_reports_a_poster_that_dies_at_once(tmp_db, tmp_path, detach_env, monkeypatch):
+    _insert(tmp_db)
+    _stub(monkeypatch, tmp_path, "import sys; print('401 bad password'); sys.exit(1)")
+    r = CliRunner().invoke(v3.cli, ["--db", tmp_db, "--detach"])
+    assert r.exit_code == 1 and "401 bad password" in r.output and "started" not in r.output.lower()
+
+
+def test_the_poster_announces_itself_after_logging_in(tmp_db, posts, xposts, cli_env):
+    _insert(tmp_db)
+    assert v3.READY in CliRunner().invoke(v3.cli, ["--db", tmp_db]).output
+
+
+def test_dry_run_with_detach_only_lists(tmp_db, detach_env):
+    _insert(tmp_db)
+    r = CliRunner().invoke(v3.cli, ["--db", tmp_db, "--detach", "--dry-run"])
+    assert r.exit_code == 0 and "[bsky,x]" in r.output
+
+
+def test_list_marks_stories_from_an_earlier_issue(tmp_db, detach_env):
+    old = _ago(26)
+    _insert(tmp_db, published_at=old, final_headline="Left: over")
+    _insert(tmp_db, published_at=_ago(1), final_headline="New: one")
+    lines = CliRunner().invoke(v3.cli, ["--db", tmp_db, "--dry-run"]).output.splitlines()
+    assert f"earlier issue, {old[:10]}" in next(l for l in lines if "Left: over" in l)
+    assert "earlier issue" not in next(l for l in lines if "New: one" in l)
+
+
+def test_lock_holder(tmp_db):
+    assert v2.lock_holder(tmp_db) is None
+    lock = v2._acquire_lock(tmp_db)
+    assert v2.lock_holder(tmp_db) == os.getpid()
+    lock.close()
+    assert v2.lock_holder(tmp_db) is None

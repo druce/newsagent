@@ -1,6 +1,6 @@
 """Post the sent beehiiv issue's stories to Bluesky and X (via Buffer) on a timer, then exit.
 
-Run after `newsagent:sync-sent` (or `edition --sync-sent --yes`), which writes each sent
+`newsagent:sync-sent` starts it with `--detach`, after `edition --sync-sent --yes` wrote each sent
 story's `final_headline` ("Kicker: headline", as the issue ran it) and `final_order`.
 Each round takes the next story — older issue first, then issue order — among rows with
 a `final_headline` stamped in the last `--hours` (36) and posts it to every channel still
@@ -18,11 +18,21 @@ deprecated `bsky_share_v2` and shares its lock, so only one poster runs per data
 
     .venv/bin/python -m lib.steps.bsky_share_v3 --dry-run     # list, flag LONG, don't post
     .venv/bin/python -m lib.steps.bsky_share_v3               # every 300s until done
+    .venv/bin/python -m lib.steps.bsky_share_v3 --detach      # same, in the background
+
+`--detach` prints the list, starts the poster as a separate process that outlives the terminal
+and the Claude session (log in logs/), waits until it has logged in, and prints how to stop it.
+`kill PID` lets the story being posted finish, so nothing goes out unrecorded. If a poster is
+already running it starts nothing: that one reads the table before every post, so it picks up
+newly synced stories by itself.
 """
 from __future__ import annotations
 
 import os
+import signal
 import sqlite3
+import subprocess
+import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -33,18 +43,21 @@ import httpx
 from lib.bluesky.api import bsky_login
 from lib.bsky_queue.poster import post_item
 from lib.bsky_queue.published import (final_unposted, mark_failed, mark_posted, mark_x_failed,
-                                      mark_x_posted, next_final_unposted)
+                                      mark_x_posted, newest_final_stamp)
 from lib.bsky_queue.text import fit_post_text
 from lib.buffer_api import BufferRateLimited, buffer_post
 from lib.db import init_db
 from lib.steps.bsky_share import _IMAGE_DIR, _is_auth_error
-from lib.steps.bsky_share_v2 import _acquire_lock
+from lib.steps.bsky_share_v2 import _acquire_lock, lock_holder
 
 BSKY_LIMIT = 300
 X_LIMIT = 256   # X free = 280; X counts a URL as 23, plus the space before it
 # The request never reached the server, so nothing was posted: safe to leave queued.
 # A read timeout or dropped response is not here: that post may have gone out.
 _NETWORK_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
+READY = "Logged in to Bluesky; posting."   # --detach waits for this line in the log
+_LOG_DIR = Path("logs")
+_START_WAIT_S = 45
 
 
 def x_text(row: dict) -> tuple[str, bool]:
@@ -166,6 +179,103 @@ def _report(res: dict, left: int) -> None:
     click.echo(f"  {left} left.")
 
 
+def _list(db_path: str, todo: list[dict], x: bool) -> None:
+    newest = newest_final_stamp(db_path)
+    for r in todo:
+        pending = [c for c, s in (("bsky", r["bsky_status"]), ("x", r["x_status"]))
+                   if s == "none" and (c == "bsky" or x)]
+        old = f'  (earlier issue, {r["published_at"][:10]})' if r["published_at"] != newest else ""
+        click.echo(f'{r["final_order"]:>3}  [{",".join(pending)}]  {r["final_headline"]}{old}'
+                   f"{_long_flags(r)}")
+
+
+class _Stopper:
+    """SIGTERM (`kill PID`): finish the story being posted, then stop; at once between stories."""
+
+    def __init__(self) -> None:
+        self.stop = self._waiting = False
+
+    def __enter__(self) -> _Stopper:
+        self._before = signal.signal(signal.SIGTERM, self._handle)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        signal.signal(signal.SIGTERM, self._before)
+
+    def _handle(self, *_) -> None:
+        self.stop = True
+        if self._waiting:
+            raise KeyboardInterrupt
+
+    def wait(self, seconds: int) -> None:
+        self._waiting = True
+        try:
+            if not self.stop:
+                time.sleep(seconds)
+        finally:
+            self._waiting = False
+
+
+def _poster_command(args: list[str]) -> list[str]:
+    return [sys.executable, "-u", "-m", "lib.steps.bsky_share_v3", *args]
+
+
+def start_detached(args: list[str], log: Path) -> subprocess.Popen:
+    """Start the poster in a process session of its own, output to `log`."""
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as out:
+        return subprocess.Popen(_poster_command(args), stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+
+
+def _command_of(pid: int) -> str:
+    return subprocess.run(["ps", "-p", str(pid), "-o", "command="],
+                          capture_output=True, text=True).stdout.strip()
+
+
+def _already_running(pid: int) -> None:
+    if "lib.steps.bsky_share_v2" in _command_of(pid):
+        raise click.ClickException(
+            f"the old poster (bsky_share_v2, pid {pid}) is running and won't post these. "
+            f"Stop it with: kill {pid}   then run this again.")
+    click.echo(f"A poster is already running (pid {pid}); not starting another. It picks these "
+               f"stories up by itself.\nStop it: kill {pid}")
+
+
+def _detach(db_path: str, args: list[str]) -> None:
+    if pid := lock_holder(db_path):
+        return _already_running(pid)
+    log = _LOG_DIR / f"bsky-share-{datetime.now():%Y-%m-%d-%H%M%S}.log"
+    proc = start_detached(args, log)
+    deadline = time.monotonic() + _START_WAIT_S
+    while proc.poll() is None and READY not in log.read_text() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    text = log.read_text()
+    if proc.poll():
+        if pid := lock_holder(db_path):   # another one got there first
+            return _already_running(pid)
+        raise click.ClickException("the poster stopped right away. Its log "
+                                   f"({log}) ends:\n{text[-1500:].strip()}")
+    note = "" if READY in text else " It hasn't logged in yet: check the log."
+    click.echo(f"Poster started (pid {proc.pid}).{note}\nLog:  {log}\nStop: kill {proc.pid}")
+
+
+def _post_all(db_path: str, since: str, session: dict, login, x: dict | None, skip: set[int],
+              interval: int, stopper: _Stopper) -> None:
+    """Post story by story until none is left or `stopper` says stop. Adds to `skip`."""
+    while not stopper.stop and (
+            res := post_next(db_path, since, session, relogin=login, x=x, skip=skip)):
+        if res["x"] and res["x"].get("rate_limited"):
+            x = None
+        if any(r and r.get("network") for r in (res["bsky"], res["x"])):
+            skip.add(res["id"])
+        left = sum(r["id"] not in skip for r in final_unposted(db_path, since, x=bool(x)))
+        _report(res, left)
+        if not left:
+            break
+        stopper.wait(interval)
+
+
 @click.command()
 @click.option("--interval", default=300, show_default=True, help="Seconds between posts.")
 @click.option("--hours", default=36, show_default=True,
@@ -173,7 +283,10 @@ def _report(res: dict, left: int) -> None:
 @click.option("--db", "db_path", default="newsletter_agent.db", show_default=True)
 @click.option("--dry-run", is_flag=True, help="List what would be posted, in order, and exit.")
 @click.option("--no-x", is_flag=True, help="Post to Bluesky only.")
-def cli(interval: int, hours: int, db_path: str, dry_run: bool, no_x: bool) -> None:
+@click.option("--detach", is_flag=True,
+              help="List what will be posted, start posting in the background (log in logs/), and "
+                   "return. Starts nothing if a poster is already running.")
+def cli(interval: int, hours: int, db_path: str, dry_run: bool, no_x: bool, detach: bool) -> None:
     """Post the sent issue's stories to Bluesky and X, in issue order."""
     init_db(db_path)
     since = (datetime.now() - timedelta(hours=hours)).isoformat(timespec="seconds")
@@ -184,40 +297,36 @@ def cli(interval: int, hours: int, db_path: str, dry_run: bool, no_x: bool) -> N
     if not todo:
         click.echo("Nothing to post. (Run newsagent:sync-sent after the issue is sent.)")
         return
+    if dry_run or detach:
+        _list(db_path, todo, bool(x))
     if dry_run:
-        for r in todo:
-            pending = [c for c, s in (("bsky", r["bsky_status"]), ("x", r["x_status"]))
-                       if s == "none" and (c == "bsky" or x)]
-            click.echo(f'{r["final_order"]:>3}  [{",".join(pending)}]  {r["final_headline"]}'
-                       f"{_long_flags(r)}")
         return
 
     username = os.environ.get("BSKY_USERNAME")
     secret = os.environ.get("BSKY_SECRET")
     if not username or not secret:
         raise click.ClickException("BSKY_USERNAME and BSKY_SECRET env vars are required.")
+    if detach:
+        return _detach(db_path, ["--db", db_path, "--interval", str(interval), "--hours", str(hours),
+                                 *(["--no-x"] if no_x else [])])
 
     def login() -> dict:
         return bsky_login(username, secret)
 
     lock = _acquire_lock(db_path)  # held (open) until the process exits
-    session = login()
     skip: set[int] = set()  # rows that hit a network error: still queued, not retried this run
+    stopper = _Stopper()
     try:
-        while (res := post_next(db_path, since, session, relogin=login, x=x, skip=skip)):
-            if res["x"] and res["x"].get("rate_limited"):
-                x = None
-            if any(r and r.get("network") for r in (res["bsky"], res["x"])):
-                skip.add(res["id"])
-            left = sum(r["id"] not in skip for r in final_unposted(db_path, since, x=bool(x)))
-            _report(res, left)
-            if not left:
-                break
-            time.sleep(interval)
+        with stopper:
+            session = login()
+            click.echo(READY)
+            _post_all(db_path, since, session, login, x, skip, interval, stopper)
     except KeyboardInterrupt:
-        click.echo("\nStopped.")
+        stopper.stop = True
     finally:
         lock.close()
+    if stopper.stop:
+        click.echo("\nStopped.")
     if skip:
         n = len(skip)
         click.echo(f"{n} {'story' if n == 1 else 'stories'} left queued after network errors; "

@@ -4,7 +4,7 @@ Daily AI newsletter agent built as a Claude Code skill plugin (`newsagent:*`).
 
 Gathers headlines from ~18 sources, filters by AI-relevance via LLM, downloads + summarizes articles, drops stories already published in recent days, boosts stories with wide same-day coverage, scores via multi-axis ratings + Bradley-Terry pairwise battles, clusters by topic, and picks a diverse top-K (MMR with LLM noise-assignment and cluster-merge). You curate the picks on a local page, then `edition` drafts the issue in house style and imports it into a beehiiv draft for final human editing.
 
-**Status:** all build phases complete (`phase-0-complete` … `phase-8-complete`), plus curate / edition / fix / GUI since. 875 tests, ~87% coverage.
+**Status:** all build phases complete (`phase-0-complete` … `phase-8-complete`), plus curate / edition / fix / GUI since. 1,309 tests.
 
 **Design doc:** [CLAUDE_REFACTOR.md](CLAUDE_REFACTOR.md) (mostly historical) · **Conventions:** [CLAUDE.md](CLAUDE.md) · **House style:** [docs/style/](docs/style/)
 
@@ -16,7 +16,7 @@ Gathers headlines from ~18 sources, filters by AI-relevance via LLM, downloads +
    then stops after `select`. Run it from a Claude Code session: it dispatches parallel Agents for
    the LLM steps. Its outputs:
    - every rated article goes into the `published_articles` table, with the MMR picks marked
-     `selected=1` (the input to step 2)
+     `selected=1`; step 3 offers them all
    - `out/latest_short.html`: the rated-bullet digest, written and emailed by `rate`. Also stamped
      `out/<stamp>_short.html`, where `<stamp>` is the session start time, `YYYY-MM-DD-HHMMSS`.
 
@@ -24,7 +24,7 @@ Gathers headlines from ~18 sources, filters by AI-relevance via LLM, downloads +
    straight on to step 3 and waits at round 1. `/newsagent:pipeline full` goes on to
    write an all-machine newsletter (`out/latest.html`) and email it. Details under *How to run*.
 
-2. **Curate** — `.venv/bin/python -m lib.steps.curate` opens http://127.0.0.1:8766/, a page over
+2. **Curate (optional; round 1 in step 3 offers every rated story)** — `.venv/bin/python -m lib.steps.curate` opens http://127.0.0.1:8766/, a page over
    `published_articles` for every session since noon yesterday (unselected stories rated 1 or below
    are hidden; `--all` shows them). **Select** toggles a story in or
    out of the issue. **✎ Edit** fixes the URL, headline or source, **Delete** removes the row, and
@@ -58,6 +58,11 @@ Gathers headlines from ~18 sources, filters by AI-relevance via LLM, downloads +
 
    Then **send from beehiiv yourself**. No skill publishes or schedules.
    See the [published newsletter](https://skynetandchill.druce.ai/).
+
+6. **`/newsagent:sync-sent`** — the one command after sending. It confirms that today's issue went
+   out, syncs the database with what beehiiv sent, and starts posting the stories to Bluesky and X
+   in the background, without asking again. `--no-share` only syncs. Details under *Post the sent
+   issue to Bluesky + X*.
 
 The older Bluesky-based roundup (🦋 share → `/newsagent:bluesky` → `/newsagent:beehiiv`, or
 `/newsagent:finalize` with no argument) still works; see *Bluesky tools* below.
@@ -93,8 +98,7 @@ The older Bluesky-based roundup (🦋 share → `/newsagent:bluesky` → `/newsa
 | `newsagent:progress`, `sessions`, `show` | State inspection. |
 | `newsagent:recover`, `reset`, `checkpoint` | Error recovery. |
 | `newsagent:diff`, `gc`, `backfill-published` | Maintenance. |
-
-| `newsagent:sync-sent` | After sending the issue: dump sent issues from beehiiv, sync `published_articles` (incl. final headlines), preview the Bluesky/X posts. |
+| `newsagent:sync-sent` | After sending: confirm today's issue went out, sync `published_articles` (incl. final headlines), start posting to Bluesky + X. `--no-share`: sync only. |
 
 Curation (`lib.steps.curate`) and the share posters (`lib.steps.bsky_share`,
 `lib.steps.bsky_share_v3`; `bsky_share_v2` is deprecated) are plain CLIs with no skill.
@@ -415,12 +419,17 @@ One item posts per `--interval` for gentle rate-limiting; the queue lives in the
 
 #### Post the sent issue to Bluesky + X (v3)
 
-After the issue is sent, run `/newsagent:sync-sent` (dumps the sent issue and writes each
-story's `final_headline` — "Kicker: headline" as it ran — and `final_order`). Then:
+After the issue is sent, run `/newsagent:sync-sent`. It stops if today's issue hasn't gone out;
+otherwise it writes each story's `final_headline` ("Kicker: headline" as it ran) and
+`final_order`, lists what it will post, and starts the poster (`--detach`). The poster keeps going
+after you close Claude or the terminal, and logs to `logs/bsky-share-<stamp>.log`. `kill PID` stops
+it after the story in progress. Only one runs per database; a running one picks up newly synced
+stories by itself. To run it by hand:
 
 ```bash
 .venv/bin/python -m lib.steps.bsky_share_v3 --dry-run   # order, pending channels, LONG flags
 .venv/bin/python -m lib.steps.bsky_share_v3             # one story every 300s, Bluesky + X
+.venv/bin/python -m lib.steps.bsky_share_v3 --detach    # the same, in the background
 .venv/bin/python -m lib.steps.bsky_share_v3 --hours 48 --no-x
 ```
 
@@ -635,7 +644,7 @@ newsagent/
 ├── agents/                   # section-drafter, section-critic, newsletter-critic
 ├── docs/style/               # style-guide, house-style, gold-headlines
 ├── tools/                    # check_batch.py, claude-gui.sh, gui-channel.mcp.json
-├── tests/                    # 875 tests, ~87% coverage
+├── tests/                    # 1,309 tests
 ├── config.yaml               # systemwide settings (blocked_domains)
 ├── sources.yaml              # source feeds
 ├── umap_reducer.pkl          # 400 MB pretrained UMAP (gitignored)

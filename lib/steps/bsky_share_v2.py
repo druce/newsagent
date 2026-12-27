@@ -135,6 +135,20 @@ def lock_path(db_path: str) -> str:
     return f"{db_path}.bsky_share_v2.pid"
 
 
+def lock_holder(db_path: str) -> int | None:
+    """Pid of the poster running on this database, or None. Takes nothing and changes nothing."""
+    try:
+        f = open(lock_path(db_path))
+    except FileNotFoundError:
+        return None
+    with f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)  # released on close
+        except BlockingIOError:
+            return int(f.read().strip() or 0)
+    return None
+
+
 def _acquire_lock(db_path: str):
     """Take an exclusive flock on the pid file, or exit if another run holds it.
 
@@ -149,7 +163,7 @@ def _acquire_lock(db_path: str):
         holder = f.read().strip() or "?"
         f.close()
         raise click.ClickException(
-            f"bsky_share_v2 already running (pid {holder}); lock {lock_path(db_path)}")
+            f"a poster is already running (pid {holder}); lock {lock_path(db_path)}")
     f.seek(0)
     f.truncate()
     f.write(str(os.getpid()))

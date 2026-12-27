@@ -81,6 +81,13 @@ def next_final_unposted(db_path: str, since: str, x: bool = True) -> dict | None
     return rows[0] if rows else None
 
 
+def newest_final_stamp(db_path: str) -> str | None:
+    """published_at of the newest synced issue."""
+    with sqlite3.connect(db_path, timeout=30) as conn:
+        return conn.execute("SELECT MAX(published_at) FROM published_articles "
+                            "WHERE final_headline IS NOT NULL").fetchone()[0]
+
+
 def mark_x_posted(db_path: str, row_id: int, post_id: str) -> None:
     with sqlite3.connect(db_path, timeout=30) as conn:
         conn.execute(
