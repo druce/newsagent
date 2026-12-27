@@ -296,7 +296,8 @@ from crossdedupe's "already published" set — your picks are the record of what
 8. `/newsagent:finalize edition` runs automatically and imports the md into a beehiiv
    draft (Chrome extension + beehiiv login required).
 
-Before anything else, `/newsagent:edition` syncs `published_at` with the issues beehiiv
+If the last issue was never synced (`edition --sync-status`; normally `/newsagent:sync-sent` did
+it after sending), `/newsagent:edition` starts by syncing `published_at` with the issues beehiiv
 actually sent in the last 7 days (`edition --sync-sent --yes`, after a read-only dump of the
 sent posts through the Chrome extension). Stories cut in beehiiv before sending are cleared,
 and stories added in beehiiv are inserted as hand-added rows, so `crossdedupe` and the next
@@ -304,7 +305,8 @@ edition only treat as "already run" what readers actually got.
 
 Each issue is kept in `out/editions/<stamp>/`: `issue.md` (exactly what was imported;
 `out/latest-edition.md` links to it), `round1.json`, `issue-edit.json` (as the agents left it),
-`issue-final.json` (after round 2) and `fixes.json`. The only notes imported are `- Check: …`
+`issue-final.json` (after round 2), `fixes.json` and, after `/newsagent:sync-sent`, `sent.json`
+(the issue as beehiiv sent it). The only notes imported are `- Check: …`
 bullets under stories with an unresolved flag; delete them in beehiiv before sending. The style is defined by
 `docs/style/style-guide.md`, `gold-headlines.md` and `house-style.md`; edit those to
 change it.

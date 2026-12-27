@@ -1,13 +1,14 @@
 """lib.sent_sync: make published_at match the beehiiv issues actually sent."""
 import json
 import sqlite3
+from datetime import datetime
 
 import pytest
 from click.testing import CliRunner
 
 from lib import edition
 from lib.db import init_db
-from lib.sent_sync import sync_sent, url_key
+from lib.sent_sync import not_sent_reason, sync_sent, sync_status, url_key, write_sent_record
 
 ED = "2026-12-20T10:27:56"       # edition render stamp
 OLD = "2026-12-19T08:37:17"      # the previous edition
@@ -235,3 +236,130 @@ def test_cli_reports_headlines(db, tmp_path):
     r = CliRunner().invoke(cli, ["--sync-sent", "--sent-dump", str(p), "--db", db, "--yes"])
     assert r.exit_code == 0, r.output
     assert "set 3 headlines" in r.output
+
+
+# ── "today's issue went out" (--sync-sent --today) ───────────────────────
+
+
+
+
+NOW = datetime(2026, 12, 20, 13, 0)   # SENT is 12:43:34 local
+
+
+def test_todays_issue_in_the_dump_passes(db):
+    _edition(db)
+    assert not_sent_reason(db, _dump(*U[:3]), NOW) is None
+
+
+def test_yesterdays_issue_alone_is_not_enough(db):
+    _edition(db)
+    for i in range(3):
+        _row(db, f"https://old.com/{i}", OLD)
+    dump = _dump(*[f"https://old.com/{i}" for i in range(3)], sent="2026-12-19T17:00:00Z")
+    assert "no issue sent today" in not_sent_reason(db, dump, NOW)
+    assert "no issue sent today" in not_sent_reason(db, {"posts": []}, NOW)
+
+
+def test_another_post_sent_today_is_not_the_issue(db):
+    _edition(db)
+    why = not_sent_reason(db, _dump("https://roundup.com/1", "https://roundup.com/2"), NOW)
+    assert ED in why
+
+
+def test_sent_before_midnight_and_synced_after(db):
+    _row(db, U[0], "2026-12-20T22:00:00")
+    dump = _dump(U[0], sent="2026-12-21T04:50:00Z")   # 23:50 local
+    assert not_sent_reason(db, dump, datetime(2026, 12, 21, 0, 30)) is None
+    assert not_sent_reason(db, dump, datetime(2026, 12, 21, 13, 0)) is not None
+
+
+def test_an_edition_past_the_posting_window_does_not_block(db):
+    _row(db, "https://old.com/1", "2026-12-15T09:00:00")
+    assert not_sent_reason(db, _dump("https://byhand.com/1"), NOW) is None
+
+
+def test_rerun_after_an_unmatched_issue_was_synced(db):
+    dump = _dump("https://byhand.com/1", "https://byhand.com/2")
+    sync_sent(db, dump, write=True)
+    assert not_sent_reason(db, dump, NOW) is None
+
+
+def test_cli_today_stops_before_writing(db, tmp_path):
+    from lib.steps.edition import cli
+    _edition(db)
+    p = tmp_path / "sent.json"
+    p.write_text(json.dumps(_dump(*U[:3])))   # sent long before the test runs
+    r = CliRunner().invoke(cli, ["--sync-sent", "--today", "--yes", "--sent-dump", str(p), "--db", db])
+    assert r.exit_code == 1 and "no issue sent today" in r.output
+    assert _get(db, U[3])["published_at"] == ED and _get(db, U[0])["final_headline"] is None
+
+
+def test_cli_today_needs_sync_sent(db):
+    from lib.steps.edition import cli
+    assert CliRunner().invoke(cli, ["--sync-status", "--today", "--db", db]).exit_code == 2
+
+
+# ── sent.json and --sync-status ──────────────────────────────────────────
+
+FOLDER = "2026-12-20-102756"   # ED in the folder's format
+
+
+def _folder(out):
+    d = out / "editions" / FOLDER
+    d.mkdir(parents=True)
+    return d
+
+
+def test_sync_adds_sent_json_to_the_issue_folder(db, tmp_path):
+    _edition(db)
+    d = _folder(tmp_path)
+    dump = _dump(*U[:3])
+    assert sync_sent(db, dump, write=False, out_dir=tmp_path)["posts"][0]["record"] is None
+    assert not (d / "sent.json").exists()
+    res = sync_sent(db, dump, write=True, out_dir=tmp_path)["posts"][0]
+    assert res["record"] == d / "sent.json"
+    rec = json.loads((d / "sent.json").read_text())
+    assert rec["title"] == "AI Reading for Sunday December 20" and rec["sent_at"] == "2026-12-20T12:43:34"
+    assert [s["title"] for s in rec["sections"]] == ["Head"]
+    assert rec["sections"][0]["items"][1] == {
+        "order": 2, "kicker": "Kick", "summary": "Some story happened today", "source": "Src", "url": U[1]}
+    assert rec["blocks"] == dump["posts"][0]["blocks"]
+
+
+def test_issue_without_a_folder_gets_no_sent_json(db, tmp_path):
+    _edition(db)
+    assert sync_sent(db, _dump(*U[:3]), write=True, out_dir=tmp_path)["posts"][0]["record"] is None
+    assert not (tmp_path / "editions").exists()
+    assert write_sent_record(tmp_path, ED, _dump(U[0])["posts"][0]) is None
+
+
+def test_sync_status_from_the_folder(db, tmp_path):
+    _edition(db)
+    d = _folder(tmp_path)
+    with sqlite3.connect(db) as c:   # headlines left over from an earlier issue don't count
+        c.execute("UPDATE published_articles SET final_headline='Old: x'")
+    assert sync_status(db, tmp_path) == {"stamp": ED, "synced": False}
+    (d / "sent.json").write_text("{}")
+    assert sync_status(db, tmp_path) == {"stamp": ED, "synced": True}
+
+
+def test_sync_status_of_an_issue_from_before_the_folders(db, tmp_path):
+    _edition(db)
+    assert sync_status(db, tmp_path)["synced"] is False
+    sync_sent(db, _dump(*U[:3]), write=True)
+    assert sync_status(db, tmp_path) == {"stamp": ED, "synced": True}
+
+
+def test_sync_status_with_nothing_published(db, tmp_path):
+    assert sync_status(db, tmp_path) == {"stamp": None, "synced": True}
+
+
+def test_cli_sync_status(db, tmp_path, monkeypatch):
+    import lib.steps.edition as step
+    monkeypatch.setattr(step, "_OUT", tmp_path)
+    _edition(db)
+    r = CliRunner().invoke(step.cli, ["--sync-status", "--db", db])
+    assert r.exit_code == 0 and f"NOT SYNCED: the last issue ({ED})" in r.output
+    sync_sent(db, _dump(*U[:3]), write=True)
+    r = CliRunner().invoke(step.cli, ["--sync-status", "--db", db])
+    assert r.exit_code == 0 and r.output.startswith("SYNCED")

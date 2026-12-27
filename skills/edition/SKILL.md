@@ -81,7 +81,15 @@ If an agent dies on a safety cutoff (a `[cyber]` flag, or a biosecurity cutoff),
 re-dispatch that batch on Opus with "policy-level wording only, no technical detail"
 added to the prompt.
 
-## Step 0: sync published_at with what was actually sent (always)
+## Step 0: sync published_at with what was actually sent (only if it's still due)
+
+```bash
+.venv/bin/python -m lib.steps.edition --sync-status
+```
+
+`SYNCED: …` → go straight to Step 1; no Chrome needed. That is the usual case, because
+`/newsagent:sync-sent` already ran after the last issue was sent. `NOT SYNCED: …` → do the
+sync below.
 
 `published_at` is stamped when an edition is finished (Step 7), but the editor cuts stories in beehiiv
 and adds others before sending. Reconcile it with the issues beehiiv actually sent, so
@@ -89,8 +97,8 @@ and adds others before sending. Reconcile it with the issues beehiiv actually se
 `crossdedupe` see the truth. Read-only in beehiiv; needs the Chrome extension.
 
 Follow `skills/sync-sent/SKILL.md` steps 1–3 with the `edition` argument (dump with
-`ck.startSent(7)`, no 36h check), then come back here; skip its preview and report.
-It runs:
+`ck.startSent(7)`, no `--today`), then come back here. **This sync never posts anything:** do
+not run its step 4. It runs:
 
 ```bash
 .venv/bin/python -m lib.steps.edition --sync-sent --yes --sent-dump <file>
@@ -103,7 +111,8 @@ and sets each sent story's `final_headline`/`final_order` (used by `bsky_share_v
 Re-running is a no-op. Report the counts in one line and continue.
 
 If Chrome or the beehiiv login isn't available, tell the user the sync was skipped (stamps
-may count stories that were cut before sending) and continue with step 1.
+may count stories that were cut before sending) and continue with step 1. Don't wait for
+an answer: the scheduled 07:00 run has nobody watching.
 
 ## Step 1: build the edition session
 
@@ -287,6 +296,7 @@ image for every selected story (og:image, CardyB fallback, 600px wide, cached in
 | `issue-edit.json` | the issue as the agents left it, with benched stories and reasons |
 | `issue-final.json` | the issue after round 2 |
 | `fixes.json` | every automatic fix, and the unresolved flags |
+| `sent.json` | the issue as beehiiv sent it (added later, by `/newsagent:sync-sent`) |
 
 It stamps `published_at` on exactly that list (the edition is the publication) and releases any
 story this window's earlier run stamped but this one doesn't carry. The only editor notes in

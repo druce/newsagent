@@ -190,6 +190,15 @@ def stamp_edition(db_path: str, issue_ids: list[int], window_start_iso: str,
 
 # ── rendering ────────────────────────────────────────────────────────────────
 
+EDITIONS = "editions"
+
+
+def issue_folder(out_dir: Path, stamp: str | datetime) -> Path:
+    """out/editions/<stamp>/ for an issue's published_at stamp (2026-12-26T09:00:00)."""
+    when = datetime.fromisoformat(stamp) if isinstance(stamp, str) else stamp
+    return Path(out_dir) / EDITIONS / f"{when:%Y-%m-%d-%H%M%S}"
+
+
 def _link_text(s: str) -> str:
     return s.replace("[", "\\[").replace("]", "\\]")
 

@@ -6,6 +6,7 @@ Writes one folder per issue, out/editions/<stamp>/ (gc never touches out/):
   issue-edit.json   the issue as the agents left it, with the stories they left out
   issue-final.json  the issue as the editor left it in round 2
   fixes.json        every automatic fix (before round 2 and here) and the unresolved flags
+`edition --sync-sent` adds sent.json, the issue as beehiiv sent it.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from lib.edition import render_edition_md, stamp_edition
+from lib.edition import issue_folder, render_edition_md, stamp_edition
 from lib.edition_images import DEFAULT_IMAGE_DIR, fetch_item_images
 from lib.issue_lint import autofix
 from lib.review_server import SavedChoices
@@ -22,8 +23,6 @@ from lib.round1 import mmr_baseline
 from lib.round2 import (FINAL_FILE, WORK_FILE, digest, final_issue, load_issue, new_doc,
                         open_flags, urls_by_id)
 from lib.state import NewsletterAgentState
-
-EDITIONS = "editions"
 
 
 def round1_record(state: NewsletterAgentState, run_dir: Path) -> list[dict]:
@@ -78,7 +77,7 @@ def finish_issue(state: NewsletterAgentState, run_dir: Path, db_path: str, out_d
     titles = [{"title": issue["clusters"][n]["title"], "text": t}
               for n, texts in sorted(flags["titles"].items()) for t in texts]
 
-    folder = out_dir / EDITIONS / f"{now:%Y-%m-%d-%H%M%S}"
+    folder = issue_folder(out_dir, now)
     folder.mkdir(parents=True, exist_ok=True)
     rel, missing = None, None
     if images:

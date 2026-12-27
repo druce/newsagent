@@ -5,8 +5,11 @@ since noon yesterday that no earlier edition ran, runs the real
 `cluster` and `select` steps on it, then one draft agent per section and one
 whole-issue agent (see skills/edition/SKILL.md):
 
-    .venv/bin/python -m lib.steps.edition --sync-sent [--sent-dump PATH] [--yes]
-    #   → first: published_at := what the recently SENT beehiiv issues carried
+    .venv/bin/python -m lib.steps.edition --sync-status
+    #   → SYNCED / NOT SYNCED: does the last issue still need --sync-sent?
+    .venv/bin/python -m lib.steps.edition --sync-sent [--today] [--sent-dump PATH] [--yes]
+    #   → published_at := what the recently SENT beehiiv issues carried; --today stops unless
+    #     today's issue went out
     .venv/bin/python -m lib.steps.edition --prepare [--kickers 3] [--since SID]
     #   → Session: <SID>; then cluster + select (--no-record) on SID
     .venv/bin/python -m lib.steps.edition --round1 SID [--port 8768] [--no-open]
@@ -48,7 +51,7 @@ from lib.prompts._edition_common import load_style_docs
 from lib.review_server import ReviewApp, start_review_server
 from lib.round1 import Round1App, drafting_started
 from lib.round2 import Round2App
-from lib.sent_sync import sync_sent
+from lib.sent_sync import not_sent_reason, sync_sent, sync_status
 from lib.state import NewsletterAgentState, StepStatus
 
 _RUNS = Path("runs")
@@ -241,9 +244,22 @@ def _newest_sent_dump() -> Path:
     return found[-1]
 
 
-def _sync_sent(db_path: str, dump_path: Path | None, write: bool) -> None:
+def _sync_status(db_path: str) -> None:
+    st = sync_status(db_path, _OUT)
+    if st["stamp"] is None:
+        click.echo("SYNCED: no issue has been published yet.")
+    elif st["synced"]:
+        click.echo(f"SYNCED: the last issue ({st['stamp']}) matches what beehiiv sent.")
+    else:
+        click.echo(f"NOT SYNCED: the last issue ({st['stamp']}) hasn't been compared with what beehiiv sent.")
+
+
+def _sync_sent(db_path: str, dump_path: Path | None, write: bool, today: bool, now: datetime) -> None:
     dump_path = dump_path or _newest_sent_dump()
-    res = sync_sent(db_path, json.loads(dump_path.read_text()), write=write)
+    dump = json.loads(dump_path.read_text())
+    if today and (why := not_sent_reason(db_path, dump, now)):
+        raise click.ClickException(f"{why}. Nothing was synced. Run this again once today's issue is out.")
+    res = sync_sent(db_path, dump, write=write, out_dir=_OUT)
     click.echo(f"sent dump: {dump_path}")
     verb = "" if write else "would be "
     for p in res["posts"]:
@@ -251,6 +267,8 @@ def _sync_sent(db_path: str, dump_path: Path | None, write: bool) -> None:
         click.echo(f"{p['title']} (sent {p['sent_at']}, {p['links']} links): {ed}; "
                    f"{verb}cleared {p['cleared']}, {verb}stamped {p['stamped']}, {verb}added {p['inserted']}, "
                    f"{verb}set {p['headlines']} headlines")
+        if p["record"]:
+            click.echo(f"  saved as sent: {p['record']}")
         for u in p["inserted_urls"]:
             click.echo(f"  added (not in published_articles): {u}")
     if not res["posts"]:
@@ -262,10 +280,14 @@ def _sync_sent(db_path: str, dump_path: Path | None, write: bool) -> None:
 _ROUND1_PORT = 8768
 _ROUND2_PORT = 8769
 
-_MODES = "--sync-sent, --prepare, --round1, --prepare-drafts, --apply-drafts, --round2, --finish"
+_MODES = "--sync-status, --sync-sent, --prepare, --round1, --prepare-drafts, --apply-drafts, --round2, --finish"
 
 
 @click.command()
+@click.option("--sync-status", "sync_status_flag", is_flag=True,
+              help="Say whether the last issue has been synced with what beehiiv sent.")
+@click.option("--today", is_flag=True,
+              help="With --sync-sent: stop, writing nothing, unless today's issue went out.")
 @click.option("--sync-sent", "sync_sent_flag", is_flag=True,
               help="Reconcile published_at with the recently sent beehiiv issues (dry run unless --yes).")
 @click.option("--sent-dump", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None,
@@ -296,22 +318,26 @@ _MODES = "--sync-sent, --prepare, --round1, --prepare-drafts, --apply-drafts, --
 @click.option("--no-images", is_flag=True,
               help="With --finish: skip fetching a candidate image per item.")
 @click.option("--db", "db_path", default="newsletter_agent.db", show_default=True)
-def cli(sync_sent_flag: bool, sent_dump: Path | None, prepare: bool, round1_sid: str | None, port: int | None, no_open: bool,
+def cli(sync_status_flag: bool, today: bool, sync_sent_flag: bool, sent_dump: Path | None, prepare: bool, round1_sid: str | None, port: int | None, no_open: bool,
         prepare_drafts_sid: str | None, apply_drafts_sid: str | None,
         round2_sid: str | None, finish_sid: str | None, as_edited: bool, yes: bool,
         kicker_count: int, since: str | None,
         no_images: bool, db_path: str) -> None:
     """Draft the issue from published_articles picks (see skills/edition/SKILL.md)."""
-    modes = [sync_sent_flag, prepare, bool(round1_sid), bool(prepare_drafts_sid), bool(apply_drafts_sid),
+    modes = [sync_status_flag, sync_sent_flag, prepare, bool(round1_sid), bool(prepare_drafts_sid), bool(apply_drafts_sid),
              bool(round2_sid), bool(finish_sid)]
     if sum(modes) != 1:
         raise click.UsageError(f"pass exactly one of {_MODES}")
+    if today and not sync_sent_flag:
+        raise click.UsageError("--today goes with --sync-sent")
     if kicker_count < 1:
         raise click.UsageError("--kickers must be >= 1")
     now = datetime.now()
 
-    if sync_sent_flag:
-        _sync_sent(db_path, sent_dump, yes)
+    if sync_status_flag:
+        _sync_status(db_path)
+    elif sync_sent_flag:
+        _sync_sent(db_path, sent_dump, yes, today, now)
     elif prepare:
         _prepare(db_path, now, since, kicker_count)
     elif round1_sid:

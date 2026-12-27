@@ -18,21 +18,29 @@ the rows its edition stamped:
   and `final_order` (1-based position among the issue's story links), which
   `lib.steps.bsky_share_v3` posts. A story in two issues gets the later one's.
 
+With `out_dir`, a write also saves the issue as sent to its folder, out/editions/<stamp>/sent.json
+(issues from before 2026-12-27 have no folder). `not_sent_reason` and `sync_status` answer
+"did today's issue go out?" and "was the last issue synced?".
+
 URLs are compared tracking-stripped and href-encoded (the edition md's link form).
 Dry run unless `write=True`; re-running is a no-op.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections import Counter
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Optional
 
 from lib.check import parse
-from lib.edition import _href, embed_missing_published
+from lib.edition import _href, embed_missing_published, issue_folder
 from lib.utilities import strip_tracking_params
 
 MATCH_DAYS = 3
+SHARE_HOURS = 36   # bsky_share_v3's default window: an older issue has nothing left to post
+SENT_FILE = "sent.json"
 _NOT_STORIES = ("bsky.app/profile/",)
 
 
@@ -47,9 +55,12 @@ def _local(iso_utc: str) -> str:
 
 def sent_items(post: dict) -> list[dict]:
     """One dict per story link in a sent post: key, url, title (link text minus kicker),
-    headline (full link text), order (1-based), source."""
+    kicker, headline (full link text), order (1-based), source, section (number)
+    and section_title."""
     out, seen = [], set()
-    for it in parse({"blocks": post.get("blocks") or [], "post": {}})["items"]:
+    parsed = parse({"blocks": post.get("blocks") or [], "post": {}})
+    titles = {s["n"]: s["headline"] or "" for s in parsed["sections"]}
+    for it in parsed["items"]:
         url = (it.get("hrefs") or [None])[0]
         if not url or any(s in url for s in _NOT_STORIES):
             continue
@@ -60,7 +71,8 @@ def sent_items(post: dict) -> list[dict]:
         out.append({"key": k, "url": strip_tracking_params(url),
                     "title": (it.get("summary") or "").strip(),
                     "headline": (it.get("link_text") or "").strip(), "order": len(out) + 1,
-                    "source": it.get("source")})
+                    "kicker": it.get("kicker") or "", "source": it.get("source"),
+                    "section": it["section"], "section_title": titles.get(it["section"], "")})
     return out
 
 
@@ -106,7 +118,73 @@ def _plan(rows: dict[str, dict], post: dict) -> dict:
             "final": final, "headlines": changed}
 
 
-def sync_sent(db_path: str, dump: dict, write: bool = False) -> dict:
+def _newest_stamp(rows: dict[str, dict]) -> Optional[str]:
+    return max((r["published_at"] for r in rows.values() if r["published_at"] and r["selected"]),
+               default=None)
+
+
+def _read_rows(db_path: str) -> dict[str, dict]:
+    conn = sqlite3.connect(db_path)
+    try:
+        return _rows(conn)
+    finally:
+        conn.close()
+
+
+def not_sent_reason(db_path: str, dump: dict, now: datetime) -> Optional[str]:
+    """Why today's issue doesn't look sent, or None when it was.
+
+    Something must have been sent today (or in the last 12 hours, for a late night), and the
+    newest edition must be one of the sent posts: yesterday's issue, or another post sent
+    today, isn't today's issue. An edition too old to have anything left to share is ignored."""
+    posts = [(p, _local(p["sent_at"])) for p in dump.get("posts") or []]
+    recent = (now - timedelta(hours=12)).isoformat(timespec="seconds")
+    if not any(sent[:10] == now.date().isoformat() or sent >= recent for _, sent in posts):
+        last = max((s for _, s in posts), default=None)
+        return "no issue sent today" + (f" (the last one went out {last})" if last else "")
+    rows = _read_rows(db_path)
+    stamp = _newest_stamp(rows)
+    if stamp is None or stamp < (now - timedelta(hours=SHARE_HOURS)).isoformat(timespec="seconds"):
+        return None
+    for post, sent in posts:
+        # an issue with no matching edition was stamped with its own send time
+        if stamp == sent or _match_edition(rows, {i["key"] for i in sent_items(post)}, sent) == stamp:
+            return None
+    return f"the newest edition (finished {stamp}) isn't among the sent posts"
+
+
+def sync_status(db_path: str, out_dir: Path) -> dict:
+    """{stamp, synced} of the last issue: whether a sync has recorded what beehiiv sent. Its
+    folder says so (sent.json); an issue from before the folders, by its final headlines."""
+    rows = _read_rows(db_path)
+    stamp = _newest_stamp(rows)
+    if stamp is None:
+        return {"stamp": None, "synced": True}
+    folder = issue_folder(out_dir, stamp)
+    if folder.is_dir():
+        return {"stamp": stamp, "synced": (folder / SENT_FILE).exists()}
+    mine = [r for r in rows.values() if r["published_at"] == stamp]
+    return {"stamp": stamp, "synced": 2 * sum(bool(r["final_headline"]) for r in mine) >= len(mine)}
+
+
+def write_sent_record(out_dir: Path, stamp: str, post: dict) -> Optional[Path]:
+    """Save the issue as beehiiv sent it to its folder; None when it has no folder."""
+    folder = issue_folder(out_dir, stamp)
+    if not folder.is_dir():
+        return None
+    sections: dict[int, dict] = {}
+    for i in sent_items(post):
+        sec = sections.setdefault(i["section"], {"title": i["section_title"], "items": []})
+        sec["items"].append({"order": i["order"], "kicker": i["kicker"], "summary": i["title"],
+                             "source": i["source"], "url": i["url"]})
+    path = folder / SENT_FILE
+    path.write_text(json.dumps({
+        "post_id8": post.get("post_id8"), "title": post.get("title"), "sent_at": _local(post["sent_at"]),
+        "sections": list(sections.values()), "blocks": post.get("blocks") or []}, ensure_ascii=False, indent=1))
+    return path
+
+
+def sync_sent(db_path: str, dump: dict, write: bool = False, out_dir: Optional[Path] = None) -> dict:
     """Reconcile published_at with every sent post in `dump` (oldest first)."""
     posts = sorted(dump.get("posts") or [], key=lambda p: p["sent_at"])
     out = []
@@ -140,9 +218,11 @@ def sync_sent(db_path: str, dump: dict, write: bool = False) -> dict:
                             "WHERE id=? AND (final_headline IS NOT ? OR final_order IS NOT ?)",
                             (h, o, ids[k], h, o)).rowcount
                         for k, h, o in plan["final"])
+            record = (write_sent_record(out_dir, plan["edition"], post)
+                      if write and out_dir and plan["edition"] else None)
             out.append({k: plan[k] for k in ("post_id8", "title", "sent_at", "edition", "stamp", "links")}
                        | {"cleared": len(plan["clear"]), "stamped": len(plan["restamp"]),
-                          "headlines": plan["headlines"],
+                          "headlines": plan["headlines"], "record": record,
                           "inserted": len(plan["insert"]),
                           "inserted_urls": [i["url"] for i in plan["insert"]]})
     finally:
