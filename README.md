@@ -20,7 +20,8 @@ Gathers headlines from ~18 sources, filters by AI-relevance via LLM, downloads +
    - `out/latest_short.html`: the rated-bullet digest, written and emailed by `rate`. Also stamped
      `out/<stamp>_short.html`, where `<stamp>` is the session start time, `YYYY-MM-DD-HHMMSS`.
 
-   Run it as often as you like (e.g. morning and evening). `/newsagent:pipeline full` goes on to
+   Run it as often as you like (e.g. morning and evening). `/newsagent:pipeline edition` goes
+   straight on to step 3 and waits at round 1. `/newsagent:pipeline full` goes on to
    write an all-machine newsletter (`out/latest.html`) and email it. Details under *How to run*.
 
 2. **Curate** — `.venv/bin/python -m lib.steps.curate` opens http://127.0.0.1:8766/, a page over
@@ -169,10 +170,19 @@ two modes:
 
 ```bash
 /newsagent:pipeline                      # fresh run (interactive), start through select
+/newsagent:pipeline edition              # … then /newsagent:edition, up to round 1
 /newsagent:pipeline full                 # … through send: also writes and emails the all-machine newsletter
 /newsagent:pipeline --resume SID         # pick up from the first incomplete step
 /newsagent:pipeline --from cluster --session SID
 ```
+
+**Scheduled runs:** launchd (`com.drucev.newsagent.pipeline`) runs `pipeline.applescript` at 07:00
+and 18:00. The script picks the command by the clock: from 07:00 to 17:59 it opens
+`claude --chrome` on `/newsagent:pipeline edition`, so round 1 is waiting when you sit down; at
+other hours it runs the plain pipeline, whose stories appear in the next morning's round 1.
+`osascript pipeline.applescript --print [HOUR]` shows the command without running it. Without
+Chrome the morning run still reaches round 1 and round 2; only the beehiiv import has to be
+rerun (`/newsagent:finalize edition`).
 
 The Python orchestrator runs classic mode:
 

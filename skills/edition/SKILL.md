@@ -1,6 +1,6 @@
 ---
 name: edition
-description: Draft today's newsletter issue in house style from every rated story since noon yesterday that no earlier edition ran. Builds a synthetic edition session from them and runs the pipeline's own steps on it — cluster (UMAP + HDBSCAN + cluster naming), select (repechage, consolidate, reassign, global MMR pre-picks 50), then round 1: a local page where the editor picks the stories from their one-line and bullet summaries, before anything is written — then one Opus agent per section runs a write → critique → improve loop (kicker + one-sentence headline + source label + N alternative kickers, default 3, plus a section title and alts), and one Opus agent runs the whole-issue edit loop (issue order, copy edit against docs/style/, kicker de-duplication, subtitle, trimming to 50), then round 2: a second page where the editor makes the final pick from the finished one-line items, swaps or types kickers and edits titles. Style fixes are then applied automatically, a candidate og:image is fetched for every story, the final list is stamped as published, and out/editions/<stamp>/issue.md is imported into a beehiiv draft via newsagent:finalize edition, where the editor edits it. Use after the pipeline, when the user wants "the edition", "today's draft", or a house-style draft. No separate curation is needed first.
+description: Draft today's newsletter issue in house style from every rated story since noon yesterday that no earlier edition ran. Builds a synthetic edition session from them and runs the pipeline's own steps on it — cluster (UMAP + HDBSCAN + cluster naming), select (repechage, consolidate, reassign, global MMR pre-picks 50), then round 1: a local page where the editor picks the stories from their one-line and bullet summaries, before anything is written — then one Opus agent per section runs a write → critique → improve loop (kicker + one-sentence headline + source label + N alternative kickers, default 3, plus a section title and alts), and one Opus agent runs the whole-issue edit loop (issue order, copy edit against docs/style/, kicker de-duplication, subtitle, trimming to 50), then round 2: a second page where the editor makes the final pick from the finished one-line items, swaps or types kickers and edits titles. Style fixes are then applied automatically, a candidate og:image is fetched for every story, the final list is stamped as published, and out/editions/<stamp>/issue.md is imported into a beehiiv draft via newsagent:finalize edition, where the editor edits it. The scheduled 07:00 pipeline run continues into it by itself (`/newsagent:pipeline edition`). Use after the pipeline, when the user wants "the edition", "today's draft", or a house-style draft. No separate curation is needed first.
 ---
 
 # newsagent:edition
@@ -202,8 +202,10 @@ written in Step 4, for the selected stories only.
    can only change by re-running from Step 3.
 5. The page process runs until Done; closing the tab doesn't end it. If the user wants
    the page again, it is still at the same URL.
-6. If it exits with `port 8768 is in use`, an earlier page is still running: stop that
-   background task (TaskStop) and re-run the command.
+6. If it exits with `port 8768 is in use`, an earlier page is still running. If this session
+   started it, stop that background task (TaskStop) and re-run the command. If not (yesterday's
+   page, left open in another session), leave it alone, re-run with `--port 8778`, and tell the
+   user which URL is today's.
 
 Every click is saved to `runs/SID/round1.json`, so re-running the command before drafting
 starts continues from the same choices. Re-running Step 3's apply clears them.
@@ -259,8 +261,9 @@ over in round 1 are under "not selected in round 1", with an empty kicker to typ
    agent and run this again.
 4. If the user says in chat to skip round 2, stop the background task (TaskStop) and run Step 7
    with `--as-edited`, which uses the issue as the agents left it.
-5. If it exits with `port 8769 is in use`, an earlier page is still running: stop that background
-   task (TaskStop) and re-run the command.
+5. If it exits with `port 8769 is in use`, an earlier page is still running. If this session
+   started it, stop that background task (TaskStop) and re-run the command. If not, leave it
+   alone, re-run with `--port 8779`, and tell the user which URL is today's.
 
 Every change is saved to `runs/SID/round2.json`, so closing the tab or re-running the command
 loses nothing. After Done, re-running it reopens the same choices; press Done again, then Step 7.
@@ -307,7 +310,8 @@ against `out/latest-edition.md`. It creates a **draft only** and never publishes
 now happens in beehiiv, so import the md exactly as rendered.
 
 If pre-flight fails, report the Step 7 results plus the failed check and its fix, and stop:
-the md is complete, and `/newsagent:finalize edition` imports it later. Add to the report:
+the md is complete, and `/newsagent:finalize edition` imports it later. (If this session was
+started without `--chrome`, the user can type `/chrome` to turn it on.) Add to the report:
 - the beehiiv `draft_url`, title and `email_subject_line` readback
 - the subtitle/preview readback
 - the persisted `editorCounts()` against the converter's counts

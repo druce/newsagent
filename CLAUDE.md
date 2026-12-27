@@ -36,6 +36,11 @@ summary, `--resume`, GUI). `draft → rewrite → send` (the all-machine newslet
 emailed) run only on request: `/newsagent:pipeline full`, `lib.steps.pipeline --full`, or `--from draft`.
 Once one of them has started, all 14 steps count.
 
+`/newsagent:pipeline edition` continues into `/newsagent:edition` after `select`. launchd runs
+`pipeline.applescript` at 07:00 and 18:00; the script passes `edition` (with `claude --chrome`) from
+07:00 to 17:59 and nothing otherwise. Test it with `osascript pipeline.applescript --print [HOUR]` only:
+any run without `--print` starts a real pipeline.
+
 Plus the standalone `newsagent:bluesky`, `newsagent:beehiiv`, and the
 recovery/maintenance skills (including `newsagent:backfill-published`, which
 rebuilds the `published_articles` store from past `select` checkpoints). `newsagent:finalize` chains bluesky → beehiiv after
