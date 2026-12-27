@@ -1,4 +1,4 @@
-"""Shared base for the edition's local review pages (round 1; round 2 later).
+"""Shared base for the edition's local review pages (round 1 and round 2).
 
 A page is a `ReviewApp`: `page()` renders the HTML and `routes()` maps POST paths to
 functions taking the JSON body and returning a JSON-able dict. A successful POST to
@@ -16,6 +16,26 @@ from pathlib import Path
 from threading import Lock, Thread
 from typing import Callable
 from urllib.parse import urlparse
+
+
+# Shared by the pages' scripts: selectors, JSON POST, and the header's error line (#err).
+BASE_JS = """
+const $ = (s, el) => (el || document).querySelector(s);
+const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
+async function post(path, obj) {
+  const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                               body: JSON.stringify(obj)});
+  let j = {};
+  try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+function fail(e) {
+  $('#err').textContent = e instanceof TypeError
+    ? 'Not saved: the page has lost its server. Restart it, then reload.' : e.message;
+}
+
+"""
 
 
 class ReviewError(Exception):

@@ -60,3 +60,9 @@ def test_footer_gets_a_content_break_above_it():
     html2, n2 = conv.convert(MD.replace("\nFollow the latest", "\n---\nFollow the latest"), "/root")
     assert n2["hrs"] == n["hrs"] == 2
     assert html2.count("<hr />") == 2
+
+
+def test_image_path_from_an_issue_folder():
+    md = "## S\n![](../../../download/edition-images/a.jpg)\n[K: s](https://x.com/1) - _X_\n"
+    html, n = conv.convert(md, "/root")
+    assert n["imgs"] == 1 and "file:///root/download/edition-images/a.jpg" in html

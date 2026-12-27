@@ -53,6 +53,8 @@ def item_limit_text(n: int, limit: int, pinned_ids: Iterable[int]) -> str:
         "- Protect what §5 says is usually kept, even at a middling rating: rogue agents, bubble and "
         "debt, lab drama, politics, power backlash, jobs numbers, odd consumer stories, culture, "
         "op-eds with a clear thesis. `rating` is a hint, not the verdict.\n"
+        "- Stories an earlier issue ran are already out of the draft. Resembling a recent kicker is a "
+        "reason to rewrite the kicker, not to bench the story.\n"
         "- Don't leave a cluster with a single item; move the leftover to a related cluster.\n"
         "A benched item keeps its finished fields (kicker, summary, source, alt_kickers) at full "
         "quality, because the editor can restore it, plus `cat` (the cluster it would sit in) and "

@@ -1,7 +1,8 @@
 """newsagent:edition — house-style issue draft from the curated picks.
 
-Shared batch files and validation, the final render (`apply_edit`) and the
-`published_at` stamp. lib/edition_draft.py builds the section and whole-issue batches.
+Shared batch files and validation, the markdown render and the `published_at` stamp.
+lib/edition_draft.py builds the section and whole-issue batches; lib/finish.py puts the
+finished issue together.
 
 Each batch is two files: batch-NNN.md (the full rendered prompt, plain text with
 real newlines so an agent can Read it in chunks) and batch-NNN.json (metadata:
@@ -13,7 +14,6 @@ and tracking-stripped here.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sqlite3
 from datetime import datetime, timedelta
@@ -22,7 +22,6 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from lib.embeddings import embed_texts
-from lib.edition_images import DEFAULT_IMAGE_DIR, fetch_item_images
 
 from lib.prompts._dispatch_schemas import EditionIssue
 from lib.prompts._edition_common import item_limit
@@ -143,39 +142,6 @@ def validate_issue(result: dict, batch: dict) -> tuple[list[str], list[str]]:
 
 # ── apply ────────────────────────────────────────────────────────────────────
 
-def merge_duplicates(run_dir: Path, issue: dict) -> tuple[dict[int, list[str]], list[str]]:
-    """The merge step's duplicate groups, phrased with the final kickers.
-
-    Returns ({item id: ['"<other kicker>" (reason)', ...]}, [one note per group]).
-    Empty when the run has no merge.json."""
-    path = Path(run_dir) / "merge.json"
-    if not path.exists():
-        return {}, []
-    kicker = {int(it["id"]): (it.get("kicker") or f"id {it['id']}")
-              for c in issue["clusters"] for it in c["items"]}
-    per_item: dict[int, list[str]] = {}
-    notes: list[str] = []
-    for d in json.loads(path.read_text()).get("duplicates") or []:
-        ids = [int(i) for i in d["ids"] if int(i) in kicker]
-        if len(ids) < 2:
-            continue
-        for i in ids:
-            per_item.setdefault(i, []).extend(
-                f'"{kicker[o]}" ({d["reason"]})' for o in ids if o != i)
-        notes.append("possible duplicates: "
-                     + " / ".join(f'"{kicker[i]}"' for i in ids) + f' ({d["reason"]})')
-    return per_item, notes
-
-
-def _urls_by_id(db_path: str, ids: list[int]) -> dict[int, str]:
-    with sqlite3.connect(db_path) as conn:
-        rows = conn.execute(
-            f"SELECT id, url FROM published_articles WHERE id IN "
-            f"({','.join('?' for _ in ids)})", ids,
-        ).fetchall()
-    return {i: u for i, u in rows}
-
-
 def embed_missing_published(conn: sqlite3.Connection, ids: list[int]) -> int:
     """Embed `title + "\n" + short_summary` for those `ids` whose embedding IS NULL
     (one embed_texts call), storing JSON text. Returns how many were embedded.
@@ -222,59 +188,6 @@ def stamp_edition(db_path: str, issue_ids: list[int], window_start_iso: str,
     return {"stamped": stamped, "released": released, "embedded": embedded}
 
 
-def apply_edit(run_dir: Path, db_path: str, out_dir: Path,
-               now: datetime | None = None, images: bool = True,
-               image_dir: Path = DEFAULT_IMAGE_DIR,
-               batches: str = ISSUE_BATCHES, results: str = ISSUE_RESULTS,
-               window_start_iso: str | None = None,
-               merge_notes: bool = True,
-               pool_ids: list[int] | None = None) -> tuple[Path, dict | None, dict | None]:
-    """Validate the final edit, render markdown to out/edition-<stamp>.md.
-
-    `batches`/`results` name the dirs to read. With `images`, fetches a candidate og:image for every item
-    into `image_dir` and returns stats {"with", "total"}; image paths in the md are
-    relative to out_dir. With `window_start_iso`, stamps/releases `published_at` via
-    `stamp_edition` (releasing only `pool_ids`; None → no release) and returns its counts
-    as the third element. `merge_notes=False` skips merge.json's possible-duplicate notes.
-    """
-    run_dir, out_dir = Path(run_dir), Path(out_dir)
-    now = now or datetime.now()
-    batch = json.loads((run_dir / batches / "batch-000.json").read_text())
-    result = json.loads((run_dir / results / "batch-000.json").read_text())
-    errors, _ = validate_issue(result, batch)
-    if errors:
-        raise ValueError("final edit failed validation: " + "; ".join(errors))
-    issue = EditionIssue.model_validate(result).model_dump()
-    kept = [int(it["id"]) for c in issue["clusters"] for it in c["items"]]  # not the benched ones
-    urls = _urls_by_id(db_path, kept)
-    rel_images, stats = None, None
-    if images:
-        fetched = fetch_item_images(urls, cache_dir=image_dir)
-        rel_images = {i: (os.path.relpath(p, out_dir) if p else None, reason)
-                      for i, (p, reason) in fetched.items()}
-        stats = {"with": sum(1 for p, _ in fetched.values() if p), "total": len(urls)}
-    dupes = merge_duplicates(run_dir, issue)[0] if merge_notes else {}
-    md = render_edition_md(issue, urls, now.strftime("AI Reading for %A %B %-d"),
-                           images=rel_images, dupes=dupes)
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"edition-{now:%Y-%m-%d-%H%M%S}.md"
-    path.write_text(md)
-    latest = out_dir / "latest-edition.md"
-    if latest.is_symlink() or latest.exists():
-        latest.unlink()
-    try:
-        latest.symlink_to(path.name)
-    except OSError:
-        latest.write_text(md)
-    stamped = None
-    if window_start_iso is not None:
-        stamped = stamp_edition(db_path, kept,
-                                window_start_iso, now.isoformat(timespec="seconds"),
-                                pool_ids=pool_ids)
-    return path, stats, stamped
-
-
 # ── rendering ────────────────────────────────────────────────────────────────
 
 def _link_text(s: str) -> str:
@@ -286,7 +199,7 @@ def _href(url: str) -> str:
 
 
 def _note(label: str, text: str) -> str:
-    """One editor-note bullet, e.g. `- Alt kickers: a | b | c`. Visible in the md and
+    """One editor-note bullet, e.g. `- Check: possible duplicate of "X"`. Visible in the md and
     imported into beehiiv as a bulleted list, so the editor reads them there and
     deletes them before sending."""
     return f"- {label}: " + " ".join(text.split())
@@ -311,56 +224,41 @@ def _item_line(it: dict, url: str) -> str:
 
 
 def render_edition_md(issue: dict, urls: dict[int, str], title: str,
-                      images: dict[int, tuple[str | None, str]] | None = None,
-                      dupes: dict[int, list[str]] | None = None) -> str:
-    """`images` maps item id → (path relative to the md file, "") or (None, reason).
-    None (the default) emits no image lines at all. `dupes` maps item id → the
-    merge step's possible-duplicate notes, one bullet each. Editor notes (alternatives,
-    flags, missing images, merge notes) are `- Label: text` bullets, not comments."""
-    out = [f"# {title}", issue["subtitle"].strip(),
-           _note("Alt subtitles", " | ".join(issue["subtitle_alts"])),
-           _note("Stories", str(sum(len(c["items"]) for c in issue["clusters"])))]
-    for note in issue.get("notes") or []:
-        out.append(_note("Note", note))
+                      images: dict[int, str] | None = None,
+                      checks: dict[int, list[str]] | None = None) -> str:
+    """`images` maps item id → image path relative to the md file; `checks` maps item id →
+    unresolved flags, one `- Check: text` bullet each (the only editor notes in the md)."""
+    out = [f"# {title}", issue["subtitle"].strip()]
     blocks = []
     for cluster in issue["clusters"]:
         lines = []
         if (cluster.get("title") or "").strip():
-            lines.append(f"## {cluster['title'].strip()}")
-            lines.append(_note("Alt titles", " | ".join(cluster.get("title_alts") or [])))
-            lines.append("")
+            lines += [f"## {cluster['title'].strip()}", ""]
         for it in cluster["items"]:
-            url = strip_tracking_params(urls.get(int(it["id"])) or "#")
-            if images is not None:
-                img, reason = images.get(int(it["id"]), (None, "no og:image"))
-                lines.append(f"![]({_href(img)})" if img
-                             else _note("No image", reason))
-            lines.append(_item_line(it, url))
-            lines.append(_note("Alt kickers", " | ".join(it["alt_kickers"])))
-            if it.get("flag"):
-                lines.append(_note("Flag", it["flag"]))
-            for d in (dupes or {}).get(int(it["id"]), []):
-                lines.append(_note("Possible duplicate", d))
+            rid = int(it["id"])
+            if (images or {}).get(rid):
+                lines.append(f"![]({_href(images[rid])})")
+            lines.append(_item_line(it, strip_tracking_params(urls.get(rid) or "#")))
+            lines += [_note("Check", text) for text in (checks or {}).get(rid, [])]
             lines.append("")
         blocks.append("\n".join(lines).rstrip("\n"))
-    out.append("")
-    out.append(f"\n\n{SEPARATOR}\n\n".join(blocks))
-    out.append("")
-    out.append(FOOTER)
-    return "\n".join(out)
+    return "\n".join([*out, "", f"\n\n{SEPARATOR}\n\n".join(blocks), "", FOOTER])
 
 
 # ── recent kickers ───────────────────────────────────────────────────────────
 
-_STAMP_RE = re.compile(r"edition-(\d{4}-\d{2}-\d{2})-\d{6}\.md$")
+_STAMP_RE = re.compile(r"(?:^|edition-)(\d{4}-\d{2}-\d{2})-\d{6}$")
 _KICKER_RE = re.compile(r"^\[([^\]]+?)(: |\? )")
 
 
 def recent_kickers(out_dir: Path, now: datetime, days: int = 30) -> list[str]:
-    """Kickers from out/edition-*.md files of the last `days` days, oldest first."""
+    """Kickers from the issues of the last `days` days, oldest first: out/editions/<stamp>/issue.md
+    and, from before those folders existed, out/edition-<stamp>.md."""
+    out_dir = Path(out_dir)
+    issues = {p: _STAMP_RE.search(p.stem) for p in out_dir.glob("edition-*.md")}
+    issues |= {p: _STAMP_RE.search(p.parent.name) for p in out_dir.glob("editions/*/issue.md")}
     seen: list[str] = []
-    for path in sorted(Path(out_dir).glob("edition-*.md")):
-        m = _STAMP_RE.search(path.name)
+    for path, m in sorted(issues.items(), key=lambda kv: kv[1].group(1) if kv[1] else ""):
         if not m or now - datetime.strptime(m.group(1), "%Y-%m-%d") > timedelta(days=days):
             continue
         for line in path.read_text().splitlines():

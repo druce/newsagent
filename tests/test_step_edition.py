@@ -11,6 +11,7 @@ import lib.edition_session as es
 import lib.round1 as round1_mod
 import lib.steps.edition as step
 from lib.db import init_db
+from lib.round2 import Round2App
 from lib.state import NewsletterAgentState, StepStatus
 
 SINCE = "2026-11-28-12-00-00"
@@ -156,56 +157,92 @@ def test_apply_drafts_writes_issue_batch(tmp_db, env):
     assert (env / "runs" / sid / "merge.json").exists()
 
 
-def test_apply_edit_prints_published_and_cut_lines(tmp_db, env):
-    a, sid, _ = _through_drafts(tmp_db, env)
-    run_dir = env / "runs" / sid
-    (run_dir / "mmr-cut.json").write_text(json.dumps([
-        {"idx": 1, "pa_id": 99, "title": "Cut story", "cat": "Chips", "rating": 1.0},
-        {"idx": 2, "pa_id": None, "title": "No id", "cat": "Other", "rating": 0.5}]))
-    rd = run_dir / "edition-issue-results"
-    rd.mkdir()
+def _write_issue(env, sid, *clusters, **over):
+    rd = env / "runs" / sid / "edition-issue-results"
+    rd.mkdir(exist_ok=True)
     (rd / "batch-000.json").write_text(json.dumps(
-        {"subtitle": "Sub", "subtitle_alts": list("abcde"), "notes": ["read X as Y"],
+        {"subtitle": "Sub sub", "subtitle_alts": list("abcde"), "notes": ["read X as Y"],
          "clusters": [{"cat": "Chips", "title": "Chip shot", "title_alts": ["x", "y", "z"],
-                       "items": [_item(a)]}], **{**_LOOP, "accepted": False}}))
-    res = CliRunner().invoke(step.cli, ["--apply-edit", sid, "--db", tmp_db, "--no-images"])
+                       "items": items} for items in clusters], **_LOOP, **over}))
+
+
+def _round2_done(db, env, sid, *actions):
+    app = Round2App(sid, db, env / "runs" / sid, 50)
+    for name, body in actions:
+        getattr(app, name)(body)
+    app.done({})
+
+
+def test_apply_drafts_batches_the_limit_and_hand_added(tmp_db, env):
+    a, sid, res = _through_drafts(tmp_db, env)
+    meta = json.loads((env / "runs" / sid / "edition-issue-batches" / "batch-000.json").read_text())
+    assert meta["max_items"] == 50 and meta["pinned_ids"] == []
+    assert "Over the" not in res.output
+
+
+def test_finish_prints_report_and_stamps(tmp_db, env):
+    a, sid, _ = _through_drafts(tmp_db, env)
+    _write_issue(env, sid, [{**_item(a), "summary": "The U.S. says yes",
+                             "flag": "no content: summary from headline only"}], accepted=False)
+    _round2_done(tmp_db, env, sid)
+    res = CliRunner().invoke(step.cli, ["--finish", sid, "--db", tmp_db, "--no-images"])
     assert res.exit_code == 0, res.output
-    assert "1 clusters, 1 items, 0 flagged" in res.output
-    assert "Subtitle: Sub" in res.output and "note: read X as Y" in res.output
+    assert "1 sections, 1 stories." in res.output and "Subtitle: Sub sub" in res.output
     assert "Published: stamped 1, released 0, embedded 1." in res.output
-    assert "Cut by MMR: 1" in res.output
+    assert "Automatic fixes: 1. Check notes: 1." in res.output
+    assert "check: Chip shot: no content: summary from headline only" in res.output
+    assert "note: read X as Y" in res.output
     assert "warning: critic never accepted the final issue" in res.output
     md = (env / "out" / "latest-edition.md").read_text()
-    assert "https://a.com/1" in md and "Cut story" not in md and "No id" not in md
-    with sqlite3.connect(tmp_db) as conn:
-        assert conn.execute("SELECT published_at FROM published_articles WHERE id=?",
-                            (a,)).fetchone()[0] is not None
+    assert "[Chip shot: The US says yes](https://a.com/1)" in md
+    assert "- Check: no content" in md and "read X" not in md
 
 
-def test_apply_drafts_and_edit_render_duplicate_notes(tmp_db, env):
-    (a, b), sid, res = _through_drafts(tmp_db, env, n=2)
-    assert "1 possible duplicate pair(s)." in res.output
-    assert f"duplicate? ids [{a}, {b}]: cosine 1.00" in res.output
-    rd = env / "runs" / sid / "edition-issue-results"
-    rd.mkdir()
-    (rd / "batch-000.json").write_text(json.dumps(
-        {"subtitle": "Sub", "subtitle_alts": list("abcde"), "notes": [],
-         "clusters": [{"cat": "Chips", "title": "Chip shot", "title_alts": ["x", "y", "z"],
-                       "items": [_item(a, "Board stiff"), _item(b, "Jen and done")]}],
-         **_LOOP}))
-    res = CliRunner().invoke(step.cli, ["--apply-edit", sid, "--db", tmp_db, "--no-images"])
-    assert res.exit_code == 0, res.output
-    assert ('note: possible duplicates: "Board stiff" / "Jen and done" '
-            '(cosine 1.00)') in res.output
-    md = (env / "out" / "latest-edition.md").read_text()
-    assert '- Possible duplicate: "Jen and done" (cosine 1.00)' in md
-    assert '- Possible duplicate: "Board stiff" (cosine 1.00)' in md
-
-
-def test_apply_edit_without_result(tmp_db, env):
-    _, sid, _ = _through_drafts(tmp_db, env)
-    res = CliRunner().invoke(step.cli, ["--apply-edit", sid, "--db", tmp_db, "--no-images"])
+def test_finish_needs_round2_or_as_edited(tmp_db, env):
+    a, sid, _ = _through_drafts(tmp_db, env)
+    r = CliRunner()
+    res = r.invoke(step.cli, ["--finish", sid, "--db", tmp_db, "--no-images"])
     assert res.exit_code == 1 and "no issue result" in res.output
+    _write_issue(env, sid, [_item(a)])
+    res = r.invoke(step.cli, ["--finish", sid, "--db", tmp_db, "--no-images"])
+    assert res.exit_code == 1 and "run --round2 first" in res.output
+    assert not (env / "out").exists()
+    res = r.invoke(step.cli, ["--finish", sid, "--db", tmp_db, "--no-images", "--as-edited"])
+    assert res.exit_code == 0, res.output
+
+
+def test_round2_serves_and_reports(tmp_db, env, monkeypatch):
+    a, sid, _ = _through_drafts(tmp_db, env)
+    res = CliRunner().invoke(step.cli, ["--round2", sid, "--db", tmp_db, "--no-open"])
+    assert res.exit_code == 1 and "no issue result" in res.output
+    _write_issue(env, sid, [_item(a)])
+    seen = {}
+
+    class _Fake:
+        server_address = ("127.0.0.1", 9999)
+        applied_summary = None
+
+        class thread:  # noqa: N801
+            @staticmethod
+            def join(timeout=None):
+                return None
+
+    def fake_start(app, port):
+        seen.update(port=port, max_items=app.max_items)
+        return _Fake()
+
+    monkeypatch.setattr(step, "start_review_server", fake_start)
+    res = CliRunner().invoke(step.cli, ["--round2", sid, "--db", tmp_db, "--no-open"])
+    assert seen == {"port": 8769, "max_items": 50}
+    assert res.exit_code == 1 and "without Done" in res.output
+    _Fake.applied_summary = {"message": "Round 2 saved: 1 stories (0 restored, 0 removed)."}
+    res = CliRunner().invoke(step.cli, ["--round2", sid, "--db", tmp_db, "--no-open"])
+    assert res.exit_code == 0 and "Round 2 saved: 1 stories" in res.output
+
+
+def test_apply_edit_is_gone():
+    res = CliRunner().invoke(step.cli, ["--apply-edit", "S"])
+    assert res.exit_code == 2 and "No such option" in res.output
 
 
 def test_legacy_path_is_gone():
@@ -222,7 +259,7 @@ def test_modes_mutually_exclusive():
     r = CliRunner()
     assert r.invoke(step.cli, []).exit_code == 2
     assert r.invoke(step.cli, ["--prepare", "--sync-sent"]).exit_code == 2
-    assert r.invoke(step.cli, ["--apply-drafts", "S", "--apply-edit", "S"]).exit_code == 2
+    assert r.invoke(step.cli, ["--round2", "S", "--finish", "S"]).exit_code == 2
 
 
 # ── --round1 ────────────────────────────────────────────────────────
@@ -292,28 +329,6 @@ def test_round1_exits_1_without_done(tmp_db, env, monkeypatch):
     monkeypatch.setattr(step, "start_review_server", lambda *a_, **k: _Fake())
     res = CliRunner().invoke(step.cli, ["--round1", sid, "--db", tmp_db, "--no-open"])
     assert res.exit_code == 1 and "MMR list unchanged" in res.output
-
-
-def test_apply_edit_prefers_final_cut(tmp_db, env):
-    a, sid, _ = _through_drafts(tmp_db, env)
-    run_dir = env / "runs" / sid
-    (run_dir / "mmr-cut.json").write_text(json.dumps([
-        {"idx": 1, "pa_id": 99, "title": "Old cut", "cat": "Chips", "rating": 1.0}]))
-    (run_dir / "final-cut.json").write_text(json.dumps([
-        {"idx": 1, "pa_id": 98, "title": "MMR cut", "cat": "Chips", "rating": 1.0, "by": "mmr"},
-        {"idx": 2, "pa_id": 97, "title": "Editor cut", "cat": "AI", "rating": 2.0,
-         "by": "editor"}]))
-    rd = run_dir / "edition-issue-results"
-    rd.mkdir()
-    (rd / "batch-000.json").write_text(json.dumps(
-        {"subtitle": "Sub", "subtitle_alts": list("abcde"), "notes": [],
-         "clusters": [{"cat": "Chips", "title": "Chip shot", "title_alts": ["x", "y", "z"],
-                       "items": [_item(a)]}], **_LOOP}))
-    res = CliRunner().invoke(step.cli, ["--apply-edit", sid, "--db", tmp_db, "--no-images"])
-    assert res.exit_code == 0, res.output
-    assert "Cut: 2 (MMR 1, editor 1)" in res.output
-    md = (env / "out" / "latest-edition.md").read_text()
-    assert "Old cut" not in md and "Editor cut" not in md
 
 
 def test_round1_port_in_use(tmp_db, env):

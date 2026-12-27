@@ -1,11 +1,11 @@
 ---
 name: edition
-description: Draft today's newsletter issue in house style from every rated story since noon yesterday that no earlier edition ran. Builds a synthetic edition session from them and runs the same steps as out/latest.html on it — cluster (UMAP + HDBSCAN + cluster naming), select (repechage, consolidate, reassign, global MMR pre-picks 50), then round 1: a local page where the editor picks the stories from their one-line and bullet summaries, before anything is written — then one Opus agent per section runs a write → critique → improve loop (kicker + one-sentence headline + source label + N alternative kickers, default 3, plus a section title and alts), and one Opus agent runs the whole-issue edit loop (issue order, copy edit against docs/style/, kicker de-duplication, subtitle). A candidate og:image is fetched for every item, the issue's stories are stamped as published, and out/edition-<stamp>.md is imported into a beehiiv draft via newsagent:finalize edition, where the editor edits it. Use after the pipeline, when the user wants "the edition", "today's draft", or a house-style draft. No separate curation is needed first.
+description: Draft today's newsletter issue in house style from every rated story since noon yesterday that no earlier edition ran. Builds a synthetic edition session from them and runs the same steps as out/latest.html on it — cluster (UMAP + HDBSCAN + cluster naming), select (repechage, consolidate, reassign, global MMR pre-picks 50), then round 1: a local page where the editor picks the stories from their one-line and bullet summaries, before anything is written — then one Opus agent per section runs a write → critique → improve loop (kicker + one-sentence headline + source label + N alternative kickers, default 3, plus a section title and alts), and one Opus agent runs the whole-issue edit loop (issue order, copy edit against docs/style/, kicker de-duplication, subtitle, trimming to 50), then round 2: a second page where the editor makes the final pick from the finished one-line items, swaps or types kickers and edits titles. Style fixes are then applied automatically, a candidate og:image is fetched for every story, the final list is stamped as published, and out/editions/<stamp>/issue.md is imported into a beehiiv draft via newsagent:finalize edition, where the editor edits it. Use after the pipeline, when the user wants "the edition", "today's draft", or a house-style draft. No separate curation is needed first.
 ---
 
 # newsagent:edition
 
-Turns the day's rated stories into an issue draft, with the editor picking in round 1, using the latest.html pipeline's own
+Turns the day's rated stories into an issue draft, with the editor picking stories in round 1 and finished items in round 2, using the latest.html pipeline's own
 `cluster` and `select` steps on a synthetic `edition-<stamp>` session. The docs that
 define the style live in `docs/style/`:
 - `style-guide.md`: voice, stance, joke targets, the be-funny rule
@@ -83,7 +83,7 @@ added to the prompt.
 
 ## Step 0: sync published_at with what was actually sent (always)
 
-`published_at` is stamped when an edition renders, but the editor cuts stories in beehiiv
+`published_at` is stamped when an edition is finished (Step 7), but the editor cuts stories in beehiiv
 and adds others before sending. Reconcile it with the issues beehiiv actually sent, so
 `--prepare` (which skips stories an earlier edition ran) and the next pipeline's
 `crossdedupe` see the truth. Read-only in beehiiv; needs the Chrome extension.
@@ -96,7 +96,7 @@ It runs:
 .venv/bin/python -m lib.steps.edition --sync-sent --yes --sent-dump <file>
 ```
 
-For each sent issue it prints the matched edition and how many rows it cleared (rendered,
+For each sent issue it prints the matched edition and how many rows it cleared (stamped,
 cut before sending), stamped (sent, not stamped) and added (in the issue, not in
 `published_articles`: stories added in beehiiv, inserted as hand-added `manual=1` rows),
 and sets each sent story's `final_headline`/`final_order` (used by `bsky_share_v3`).
@@ -226,9 +226,8 @@ runs the write → critique → improve loop described in its batch header. Then
 
 Prints `Applied N sections (M items), D possible duplicate pair(s).`, any
 `duplicate?` pairs, and the issue batch path. If it lists batches that are not ready
-(exit 1), re-dispatch only those agents and apply again. Duplicates are only flagged;
-both stories stay in the issue unless Step 5 benches one, and Step 6 marks each with `- Possible duplicate: "<other
-kicker>" (cosine …)`.
+(exit 1), re-dispatch only those agents and apply again. Duplicates are only flagged
+here; Step 5's agent may bench one of a pair, and round 2 flags a pair while both are kept.
 
 ## Step 5: the whole-issue edit
 
@@ -239,46 +238,75 @@ whole-issue edit → critique → improve loop. Over `curation.max_items` storie
 hand-added stories are never benched, and `check_batch.py` enforces both. The prompt is large, so the chunked-Read line
 matters.
 
-## Step 6: render and stamp
+## Step 6: round 2, the editor's final pick
 
 ```bash
-.venv/bin/python -m lib.steps.edition --apply-edit SID
+.venv/bin/python -m lib.steps.edition --round2 SID
 ```
 
-This writes `out/edition-<stamp>.md` and the `out/latest-edition.md` symlink. URLs come from the
-database by id, with tracking params stripped (house-style §3); the model never writes links.
-It fetches a candidate image for every item (og:image, CardyB fallback, resized to 600px wide,
-cached in `download/edition-images/`), drawn as `![](../download/edition-images/…)` above the
-item; missing ones are `- No image: reason`. This takes about 30 seconds; add `--no-images` to
-re-render without it. It then stamps `published_at` on the issue's stories (the edition is
-the publication) and releases any this window's earlier run stamped but this one dropped.
-If validation fails, re-dispatch the Step 5 agent and run this again.
+Run it with `run_in_background: true`. It checks the Step 5 result, applies the automatic style
+fixes, prints `Round 2: http://127.0.0.1:8769/`, opens that page and blocks until the editor
+presses Done. Each row is one finished item: kicker (alternates one click away, or type a new
+one), headline, source, a section menu and up/down buttons. Section titles and the subtitle work
+the same way. Stories the issue edit benched are there unchecked, with the reason; stories passed
+over in round 1 are under "not selected in round 1", with an empty kicker to type.
+
+1. Tell the user the URL and to make the final pick and press Done. End the turn. Don't
+   ScheduleWakeup; the task-completion notification resumes the run.
+2. On the notification, Read the task output. It must contain `Round 2 saved:`. Relay that line,
+   then go to Step 7.
+3. If it exits with `issue result failed validation` or `no issue result`, re-dispatch the Step 5
+   agent and run this again.
+4. If the user says in chat to skip round 2, stop the background task (TaskStop) and run Step 7
+   with `--as-edited`, which uses the issue as the agents left it.
+5. If it exits with `port 8769 is in use`, an earlier page is still running: stop that background
+   task (TaskStop) and re-run the command.
+
+Every change is saved to `runs/SID/round2.json`, so closing the tab or re-running the command
+loses nothing. After Done, re-running it reopens the same choices; press Done again, then Step 7.
+
+## Step 7: finish
+
+```bash
+.venv/bin/python -m lib.steps.edition --finish SID
+```
+
+Applies the automatic style fixes (straight quotes, AI/US/UK/UN, money, percent, AP dates, range
+hyphens, spelling in headlines, end periods, source labels, tracking params), fetches a candidate
+image for every selected story (og:image, CardyB fallback, 600px wide, cached in
+`download/edition-images/`; about 30 seconds, `--no-images` skips it), then writes
+`out/editions/<stamp>/` and points `out/latest-edition.md` at its `issue.md`:
+
+| File | Contents |
+|---|---|
+| `issue.md` | exactly what goes to beehiiv |
+| `round1.json` | every story in the pool: rating, MMR pick, picked in round 1 |
+| `issue-edit.json` | the issue as the agents left it, with benched stories and reasons |
+| `issue-final.json` | the issue after round 2 |
+| `fixes.json` | every automatic fix, and the unresolved flags |
+
+It stamps `published_at` on exactly that list (the edition is the publication) and releases any
+story this window's earlier run stamped but this one doesn't carry. The only editor notes in
+`issue.md` are `- Check: …` bullets under stories with an unresolved flag: a duplicate where both
+stories were kept, a headline-only summary, or a style problem that needs a decision. They reach
+beehiiv as bulleted lists; the editor deletes them there before sending.
+
+If it says `round 2 isn't done for this issue edit`, go back to Step 6.
 
 Report to the user:
-- the path
-- the subtitle
-- the `Images: N/M` line
-- the cluster, item and flag counts
-- the duplicate pairs from Step 4
-- the `Published:` and `Cut:` lines
-- every `benched:` line (stories the issue edit left out to reach the limit)
-- every `note:` and `warning:` line (from Step 4 and Step 6)
+- the path, the section and story counts, and the subtitle
+- the `Images:` line and stories without one
+- the `Published:` and `Automatic fixes:` lines
+- every `check:`, `check title:`, `check subtitle:`, `note:` and `warning:` line
 
-Editor notes are plain bullet lines, `- Label: text`: `Alt subtitles`, `Stories` (item
-count) and `Note` under the subtitle, `Alt titles`
-under each heading, and `No image`, `Alt kickers`, `Flag`, `Possible duplicate` with each
-item. They go into the
-beehiiv draft as bulleted lists, so the editor reads them there and deletes them before
-sending.
+## Step 8: make the beehiiv draft (automatic)
 
-## Step 7: make the beehiiv draft (automatic)
-
-Right after Step 6, without asking, invoke `newsagent:finalize` with args `edition` and
+Right after Step 7, without asking, invoke `newsagent:finalize` with args `edition` and
 follow it end to end: Chrome pre-flight, then newsagent:beehiiv's edition-markdown source
 against `out/latest-edition.md`. It creates a **draft only** and never publishes. Editing
 now happens in beehiiv, so import the md exactly as rendered.
 
-If pre-flight fails, report the Step 6 results plus the failed check and its fix, and stop:
+If pre-flight fails, report the Step 7 results plus the failed check and its fix, and stop:
 the md is complete, and `/newsagent:finalize edition` imports it later. Add to the report:
 - the beehiiv `draft_url`, title and `email_subject_line` readback
 - the subtitle/preview readback

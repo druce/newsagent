@@ -1,5 +1,5 @@
-"""Convert an edition markdown file (out/edition-<stamp>.md, from newsagent:edition, after
-the editor's hand edits) into the digest-style HTML that build_image_clipboard.py and
+"""Convert an edition markdown file (out/editions/<stamp>/issue.md, from newsagent:edition;
+older ones are out/edition-<stamp>.md) into the digest-style HTML that build_image_clipboard.py and
 build_doc.js consume.
 
     .venv/bin/python skills/beehiiv/scripts/edition_md_to_html.py out/latest-edition.md OUT.html
@@ -10,13 +10,12 @@ Mapping:
   section boundaries         -> <hr />             (one content break BEFORE every heading
                                                     except the first; the md's own divider
                                                     lines are ignored so breaks never double)
-  `![](../download/...)`     -> <p><img src='file:///abs/download/...'></p>
+  `![](../../../download/…)` -> <p><img src='file:///abs/download/...'></p>
   `[text](url) - _Source_`   -> <p><a href='url'>text</a> - <em>Source</em></p>
   `Follow the latest ...`    -> <hr /> then the footer paragraph linking the Bluesky
                                 profile (house style: a content break above the footer)
   `- Label: text` bullets     -> <ul><li>…</li></ul>  (editor notes from newsagent:edition:
-                                alt kickers/titles/subtitles, flags, duplicates, missing
-                                images; consecutive bullets form one list)
+                                `- Check: …` under an item; consecutive bullets form one list)
   `<!-- ... -->`             -> dropped (old-style editor notes)
   first plain line before
   the first `## ` heading    -> NOT in the body: printed as "subtitle" for setSubtitle()
@@ -40,7 +39,7 @@ BSKY_FOOTER = ("<p>Follow the latest AI headlines via "
                "<a href='https://bsky.app/profile/druce.ai'>druce.ai on Bluesky</a></p>")
 _ITEM = re.compile(r"^\[(.*)\]\((https?://[^)\s]+)\)\s+-\s+[_*](.+?)[_*]$")
 _RULE = re.compile(r"^[-—–_*]{3,}$")
-_IMG = re.compile(r"^!\[[^\]]*\]\((?:\.\./)?([^)]+)\)$")
+_IMG = re.compile(r"^!\[[^\]]*\]\((?:\.\./)*([^)]+)\)$")
 
 
 def convert(md: str, root: str) -> tuple[str, dict]:

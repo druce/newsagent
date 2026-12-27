@@ -59,13 +59,13 @@ this work:
 ## Alternate source: an edition markdown file (sectioned issue)
 
 When the user asks for the post **from the edition markdown** (`out/latest-edition.md` →
-`out/edition-<stamp>.md`, written by `newsagent:edition` and then hand-edited), convert it to
+`out/editions/<stamp>/issue.md`, written by `newsagent:edition`), convert it to
 digest-style HTML first and use that file everywhere the steps below say `out/latest-bsky.html`:
 
 ```bash
-.venv/bin/python skills/beehiiv/scripts/edition_md_to_html.py out/latest-edition.md out/edition-<stamp>.html
-.venv/bin/python3 skills/beehiiv/scripts/build_image_clipboard.py out/edition-<stamp>.html   # step 2
-pbcopy < out/edition-<stamp>.html                                                           # step 3
+.venv/bin/python skills/beehiiv/scripts/edition_md_to_html.py out/latest-edition.md out/editions/<stamp>/issue.html
+.venv/bin/python3 skills/beehiiv/scripts/build_image_clipboard.py out/editions/<stamp>/issue.html   # step 2
+pbcopy < out/editions/<stamp>/issue.html                                                           # step 3
 ```
 
 - Each `## Section` becomes **`<h1>`**, which `buildDoc` turns into a beehiiv **Heading 1**
@@ -75,8 +75,8 @@ pbcopy < out/edition-<stamp>.html                                               
   extra divider in the hand-edited md never produces a doubled or absent break. There is NO
   break between items inside a section.
 - The `# Title` line is dropped (the title comes from the API, step 1). The edition's editor
-  notes are `- Label: text` bullet lines (alt kickers/titles/subtitles, flags, possible
-  duplicates, missing images, merge notes); consecutive bullets become one `<ul>`, which
+  notes are `- Check: text` bullet lines under a story, only where a flag is unresolved (older
+  editions carry more labels), so `lists` can be 0; consecutive bullets become one `<ul>`, which
   `buildDoc` turns into a beehiiv **bulleted list** (`bulletList` > `listItem` > `paragraph`).
   They are meant to be read and deleted in the beehiiv editor before sending. Old-style
   `<!-- … -->` comments are still dropped. The **subtitle** (the first plain line under the title) is NOT put in

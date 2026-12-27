@@ -142,7 +142,7 @@ marker means they likely need `--no-dedup` to reproduce the same digest.
 On success, report in this order:
 
 - **Digest** — the stamped `out/bsky-YYYY-MM-DD-HHMMSS.html` path, plus post and
-  image counts. (Edition mode: the `out/edition-<stamp>.md` path and the converter's
+  image counts. (Edition mode: the `out/editions/<stamp>/issue.md` path and the converter's
   counts instead.)
 - **Draft** — the beehiiv `draft_url`, the title, and the `email_subject_line`
   readback (they must match; a bare `"AI Reading for"` means the subject patch

@@ -238,7 +238,8 @@ _AP_MONTH = {"January": "Jan.", "February": "Feb.", "August": "Aug.", "September
 _ABBR_OK = {"Jan": "Jan.", "Feb": "Feb.", "Aug": "Aug.", "Sep": "Sept.", "Sept": "Sept.",
             "Oct": "Oct.", "Nov": "Nov.", "Dec": "Dec."}
 _ABBR_FULL = {"Mar": "March", "Apr": "April", "Jun": "June", "Jul": "July"}
-_UNITS = {"GW", "MW", "kW", "KW", "GB", "TB", "MB", "PB", "ms", "nm", "GHz", "MHz", "kg", "km", "mph", "B", "M"}
+_UNITS = {"GW", "MW", "kW", "KW", "GB", "TB", "MB", "PB", "ms", "nm", "GHz", "MHz", "kg", "km", "mph", "B", "M",
+          "million", "billion", "trillion"}
 _BRIT = {"centre": "center", "centres": "centers", "centred": "centered", "defence": "defense",
          "defences": "defenses", "behaviour": "behavior", "behaviours": "behaviors",
          "labour": "labor", "favour": "favor", "favourite": "favorite", "colour": "color",
@@ -501,9 +502,12 @@ def _name_variants(items: list[dict]) -> list[dict]:
         ranked = sorted(forms.items(), key=lambda kv: (-len(set(kv[1])), min(kv[1])))
         main, main_items = ranked[0]
         for form, its in ranked[1:]:
-            others = ", ".join(f"#{n}" for n in sorted(set(main_items)))
-            verb = "says" if len(set(main_items)) == 1 else "say"
             for n in sorted(set(its)):
+                rest = sorted(set(main_items) - {n})
+                if not rest:  # one summary comparing two versions
+                    continue
+                others = ", ".join(f"#{k}" for k in rest)
+                verb = "says" if len(rest) == 1 else "say"
                 out.append(_f("name_variant", f"#{n} says {form}; {others} {verb} {main}. Both may be right "
                               "(different versions); check the source", item=n, where="summary", old=form,
                               severity="warn", suggest=main))

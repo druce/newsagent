@@ -30,16 +30,17 @@ Gathers headlines from ~18 sources, filters by AI-relevance via LLM, downloads +
    out of the issue. **✎ Edit** fixes the URL, headline or source, **Delete** removes the row, and
    **+ Add story** adds your own. Details under *Curate stories*.
 
-3. **`/newsagent:edition`** — drafts the issue in house style from your selected stories:
-   Opus agents merge categories, write each item (kicker + one-sentence summary + source, plus
-   alternative kickers), then do a final edit (order, copy edit, section titles, subtitle). It
-   fetches a candidate image per item and writes `out/edition-<stamp>.md`
+3. **`/newsagent:edition`** — drafts the issue in house style, stopping twice for you: round 1
+   picks the stories, then Opus agents write each item (kicker + one-sentence summary + source,
+   plus alternative kickers) and edit the whole issue down to 50, and round 2 is your final pick,
+   with kickers, headlines and titles editable in place. It then fixes routine style, fetches a
+   candidate image per item and writes `out/editions/<stamp>/issue.md`
    (+ `out/latest-edition.md`). It then runs **`/newsagent:finalize edition`** automatically,
    which imports the markdown into a **beehiiv draft**. That needs a `claude --chrome` session
    with a logged-in `app.beehiiv.com` tab. Details under *Draft the issue from your picks*.
 
-4. **Human editing in beehiiv** — choose among the alternative kickers and titles, delete the
-   `- Label:` note bullets and unwanted images, and rewrite whatever needs it. Edit the beehiiv
+4. **Human editing in beehiiv** — keep the best image per section and delete the rest, settle and
+   delete any `- Check:` notes, and rewrite whatever needs it. Edit the beehiiv
    draft, not the local `.md`: the draft is the source of truth from here on.
 
 5. **Final AI review: CUT, CHECK, FIX** — before sending:
@@ -82,7 +83,7 @@ The older Bluesky-based roundup (🦋 share → `/newsagent:bluesky` → `/newsa
 | `newsagent:rewrite` | Whole-newsletter critic-optimizer + title generation. |
 | `newsagent:send` | Render HTML, write `out/<stamp>.html` + `out/latest.html`, email via Gmail. |
 | `newsagent:pipeline` | Top-level orchestrator for the 14 steps above. |
-| `newsagent:edition` | House-style issue draft from the stories you pick in round 1 → `out/edition-<stamp>.md` → beehiiv draft. |
+| `newsagent:edition` | House-style issue draft: pick stories (round 1), agents write and edit, final pick (round 2) → `out/editions/<stamp>/` → beehiiv draft. |
 | `newsagent:finalize` | `finalize edition`: import `out/latest-edition.md` into beehiiv. No argument: run `bluesky` then `beehiiv`. Chrome/beehiiv-login pre-flight first; never falls back to a headless browser. |
 | `newsagent:cut` | Propose cuts from the live beehiiv draft (house-style §5, target 50 items). Read-only. |
 | `newsagent:fix` | Apply a pasted copy-edit fix list to the live beehiiv draft. |
@@ -271,11 +272,16 @@ from crossdedupe's "already published" set — your picks are the record of what
 5. One Opus agent runs the whole-issue loop: issue order, copy edit, kicker de-duplication,
    the subtitle, and trimming to `curation.max_items` (50). Stories it leaves out are listed
    with a reason; stories you added by hand are never left out.
-6. `edition --apply-edit` fetches a candidate image for every item (the article's og:image,
-   resized to 600px wide, cached in `download/edition-images/`; missing ones show as
-   `- No image: reason`), writes the md, and stamps the issue's stories as published
-   (`published_at`), which is what `crossdedupe` suppresses later.
-7. `/newsagent:finalize edition` runs automatically and imports the md into a beehiiv
+6. Round 2 (`edition --round2`, http://127.0.0.1:8769/): you make the final pick from the
+   finished one-line items. Click an alternative kicker to swap it in or type your own; edit
+   headlines, sources, section titles and the subtitle in place; move stories; bring back
+   anything the edit or round 1 left out. Every change is saved; Done continues.
+7. `edition --finish` applies the mechanical style fixes (quotes, AI/US, money, AP dates, source
+   labels, tracking parameters…), fetches a candidate image for every story (the article's
+   og:image, 600px wide, cached in `download/edition-images/`), writes the issue folder, and
+   stamps the final list as published (`published_at`), which is what `crossdedupe` suppresses
+   later. `--as-edited` skips round 2.
+8. `/newsagent:finalize edition` runs automatically and imports the md into a beehiiv
    draft (Chrome extension + beehiiv login required).
 
 Before anything else, `/newsagent:edition` syncs `published_at` with the issues beehiiv
@@ -284,9 +290,10 @@ sent posts through the Chrome extension). Stories cut in beehiiv before sending 
 and stories added in beehiiv are inserted as hand-added rows, so `crossdedupe` and the next
 edition only treat as "already run" what readers actually got.
 
-The output is `out/edition-<stamp>.md` (and `out/latest-edition.md`). Alternatives, flags
-and notes appear as `- Label: text` bullets, which become bulleted
-lists in the beehiiv draft; delete them there before sending. The style is defined by
+Each issue is kept in `out/editions/<stamp>/`: `issue.md` (exactly what was imported;
+`out/latest-edition.md` links to it), `round1.json`, `issue-edit.json` (as the agents left it),
+`issue-final.json` (after round 2) and `fixes.json`. The only notes imported are `- Check: …`
+bullets under stories with an unresolved flag; delete them in beehiiv before sending. The style is defined by
 `docs/style/style-guide.md`, `gold-headlines.md` and `house-style.md`; edit those to
 change it.
 

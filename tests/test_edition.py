@@ -2,14 +2,12 @@
 import json
 import sqlite3
 from datetime import datetime
-from pathlib import Path
 
 import pytest
 
 from lib.db import init_db
 from lib.edition import (
     _check_items,
-    apply_edit,
     embed_missing_published,
     recent_kickers,
     stamp_edition,
@@ -145,44 +143,33 @@ ISSUE = {
 URLS = {1: "https://a.com/x?utm_source=z", 2: "https://b.com/(y)", 3: "https://c.com/z"}
 
 
-def test_render_cluster_title():
-    md = render_edition_md(ISSUE, URLS, "AI Reading")
-    block = "## Tim Cooked\n- Alt titles: A | B | C\n"
-    assert block in md
-    assert md.index(block) < md.index("[Brin it on")
-
-
 def test_render_edition_md_format():
     md = render_edition_md(ISSUE, URLS, "AI Reading for Sunday November 15")
     lines = md.splitlines()
-    assert lines[0] == "# AI Reading for Sunday November 15"
-    assert "Software eats itself" in lines[1]
-    assert "- Alt subtitles: s1 | s2 | s3 | s4 | s5" in md
-    assert "<!--" not in md
+    assert lines[:2] == ["# AI Reading for Sunday November 15", "Software eats itself"]
+    assert "## Tim Cooked\n\n[Brin it on" in md
     assert ("[Brin it on: Sergey Brin says \\[Argon\\] helps](https://a.com/x)"
             " - _Business\\_Insider_") in md
     assert "[Sparking joy? Meta releases a thing](https://b.com/%28y%29) - _Business Insider_" in md
     assert "[No kicker here](https://c.com/z)" in md
-    assert "- Alt kickers: a | b | c" in md
-    assert "- Flag: possible duplicate of 1 --> check" in md
     assert md.count("\n---\n") == 1
     assert lines[-1] == "Follow the latest AI headlines via druce.ai on Bluesky"
 
 
-def test_render_image_line_and_no_image_bullet():
-    imgs = {1: ("../download/edition-images/x.jpg", ""), 2: (None, "logo")}
-    lines = render_edition_md(ISSUE, URLS, "T", images=imgs).splitlines()
+def test_render_has_no_alternates_counts_or_flags_of_its_own():
+    md = render_edition_md({**ISSUE, "notes": ["read X as Y"]}, URLS, "T")
+    assert not [l for l in md.splitlines() if l.startswith("- ")]
+    assert "![" not in md and "read X" not in md and "duplicate" not in md
+
+
+def test_render_images_above_and_checks_below_their_item():
+    lines = render_edition_md(ISSUE, URLS, "T", images={1: "../../../download/x (1).jpg"},
+                              checks={2: ["possible  duplicate", "over 30 words"]}).splitlines()
     i1 = next(i for i, l in enumerate(lines) if l.startswith("[Brin it on"))
-    assert lines[i1 - 1] == "![](../download/edition-images/x.jpg)"
+    assert lines[i1 - 1] == "![](../../../download/x%20%281%29.jpg)"
     i2 = next(i for i, l in enumerate(lines) if l.startswith("[Sparking joy?"))
-    assert lines[i2 - 1] == "- No image: logo"
-    i3 = next(i for i, l in enumerate(lines) if l.startswith("[No kicker"))
-    assert lines[i3 - 1] == "- No image: no og:image"
-
-
-def test_render_no_images_kwarg_emits_nothing():
-    md = render_edition_md(ISSUE, URLS, "T")
-    assert "![" not in md and "No image" not in md
+    assert lines[i2 - 1] == "" and lines[i2 + 1:i2 + 3] == [
+        "- Check: possible duplicate", "- Check: over 30 words"]
 
 
 # ── recent_kickers ───────────────────────────────────────────────────────────
@@ -196,26 +183,17 @@ def test_recent_kickers_parses_recent_files_only(tmp_path):
     assert got == ["Brin it on", "Sparking joy?"]
 
 
-def test_render_dupes_bullet_under_each_item():
-    out = render_edition_md(ISSUE, {1: "https://a.com", 2: "https://b.com", 3: "https://c.com"},
-                            "AI Reading", dupes={1: ['"Sparking joy?" (same launch)'],
-                                                 2: ['"Brin it on" (same launch)']})
-    assert out.count("- Possible duplicate:") == 2
-    assert '- Possible duplicate: "Sparking joy?" (same launch)' in out
-    plain = render_edition_md(ISSUE, {1: "u", 2: "u", 3: "u"}, "AI Reading")
-    assert "Possible duplicate:" not in plain
+def test_recent_kickers_reads_issue_folders_and_old_files_in_date_order(tmp_path):
+    (tmp_path / "edition-2026-11-12-070000.md").write_text("[Middle: x](u) - _X_\n")
+    for stamp, k in (("2026-11-14-070000", "New"), ("2026-11-10-070000", "First"),
+                     ("2026-09-01-070000", "Stale"), ("scratch", "Junk")):
+        d = tmp_path / "editions" / stamp
+        d.mkdir(parents=True)
+        (d / "issue.md").write_text(f"[{k}: x](u) - _X_\n")
+    assert recent_kickers(tmp_path, datetime(2026, 11, 15)) == ["First", "Middle", "New"]
 
 
-def test_render_notes_as_bullets_under_subtitle():
-    md = render_edition_md({**ISSUE, "notes": ["kept both IPO clusters"]}, URLS, "T")
-    lines = md.splitlines()
-    assert lines[1] == ISSUE["subtitle"]
-    assert lines[2].startswith("- Alt subtitles: ")
-    assert lines[3] == "- Stories: 3"
-    assert lines[4] == "- Note: kept both IPO clusters"
-
-
-# ── stamp / release / cut note / issue-loop dirs ─────────────────────────────
+# ── stamp / release ──────────────────────────────────────────────────────────
 
 def _fake_embed(monkeypatch, calls=None):
     import lib.edition as edition_mod
@@ -292,60 +270,6 @@ def test_embed_missing_published_skips_existing(tmp_db, monkeypatch):
     assert _pa(tmp_db, a)[1] == "[9]"
 
 
-def test_apply_edit_reads_issue_loop_dirs(tmp_path, tmp_db, monkeypatch):
-    _fake_embed(monkeypatch)
-    a = _insert(tmp_db, url="https://a.com/1")
-    b = _insert(tmp_db, url="https://a.com/2")
-    run_dir = tmp_path / "runs" / "x"
-    (run_dir / "edition-issue-batches").mkdir(parents=True)
-    (run_dir / "edition-issue-results").mkdir(parents=True)
-    (run_dir / "edition-issue-batches" / "batch-000.json").write_text(json.dumps(
-        {"ids": [a, b], "kicker_count": 3, "kind": "edition-issue-loop"}))
-    result = {"subtitle": "Sub", "subtitle_alts": list("abcde"),
-              "clusters": [{**T, "cat": "Alpha", "items": [_item(a), _item(b)]}],
-              "notes": [], "iterations": 1, "scores": [8.0], "feedbacks": [""],
-              "accepted": True}
-    (run_dir / "edition-issue-results" / "batch-000.json").write_text(json.dumps(result))
-    (run_dir / "merge.json").write_text(json.dumps(
-        {"duplicates": [{"ids": [a, b], "reason": "same"}]}))
-    path, stats, st = apply_edit(
-        run_dir, tmp_db, tmp_path / "out", now=datetime(2026, 11, 15, 9, 0, 0),
-        images=False, batches="edition-issue-batches", results="edition-issue-results",
-        window_start_iso="2026-11-14T12:00:00", merge_notes=False)
-    md = path.read_text()
-    assert stats is None and st == {"stamped": 2, "released": 0, "embedded": 2}
-    assert "- Cut" not in md and "Possible duplicate" not in md
-    assert _pa(tmp_db, a)[0] == "2026-11-15T09:00:00"
-
-
-def test_apply_edit_looks_up_urls_strips_tracking_and_places_images(tmp_db, tmp_path, monkeypatch):
-    import lib.edition as edition_mod
-    a = _insert(tmp_db, url="https://a.com/1?utm_source=n")
-    b = _insert(tmp_db, url="https://b.com/2")
-    run_dir, out_dir = tmp_path / "runs" / "x", tmp_path / "out"
-    for d in ("edition-issue-batches", "edition-issue-results"):
-        (run_dir / d).mkdir(parents=True)
-    (run_dir / "edition-issue-batches" / "batch-000.json").write_text(
-        json.dumps({"ids": [a, b], "kicker_count": 3}))
-    (run_dir / "edition-issue-results" / "batch-000.json").write_text(json.dumps(
-        {"subtitle": "Sub", "subtitle_alts": list("abcde"), "notes": [],
-         "clusters": [{**T, "cat": "Beta", "items": [_item(b)]},
-                      {**T, "cat": "Alpha", "items": [_item(a)]}]}))
-    img = tmp_path / "download" / "edition-images" / "abc.jpg"
-    monkeypatch.setattr(edition_mod, "fetch_item_images",
-                        lambda urls, cache_dir: {a: (img, ""), b: (None, "fetch failed")})
-    now = datetime(2026, 11, 15, 9, 0, 0)
-    path, stats, _ = apply_edit(run_dir, tmp_db, out_dir, now=now, image_dir=img.parent)
-    md = path.read_text()
-    assert path.name == "edition-2026-11-15-090000.md"
-    assert (out_dir / "latest-edition.md").resolve() == path.resolve()
-    assert stats == {"with": 1, "total": 2}
-    assert "![](../download/edition-images/abc.jpg)" in md
-    assert "- No image: fetch failed" in md
-    assert md.index("https://b.com/2") < md.index("https://a.com/1)")
-    assert "utm_source" not in md and "# AI Reading for Sunday November 15" in md
-
-
 # ── the issue edit may bench stories (max_items) ─────────────────────────────
 
 def _trim(kept, benched, *, max_items=2, pinned=(), ids=None):
@@ -390,23 +314,3 @@ def test_bench_needs_a_reason_and_clusters_need_items():
     errors = validate_issue(issue, {"ids": [1, 2], "kicker_count": 3, "max_items": 1})[0]
     assert "id 2: benched without a reason" in errors
     assert "cluster 1: no items" in errors
-
-
-def test_apply_edit_renders_and_stamps_only_kept_stories(tmp_db, tmp_path, monkeypatch):
-    _fake_embed(monkeypatch)
-    a = _insert(tmp_db, url="https://a.com/1")
-    b = _insert(tmp_db, url="https://a.com/2", published_at="2026-11-15T08:00:00")
-    run_dir = tmp_path / "runs" / "x"
-    for d in ("edition-issue-batches", "edition-issue-results"):
-        (run_dir / d).mkdir(parents=True)
-    (run_dir / "edition-issue-batches" / "batch-000.json").write_text(
-        json.dumps({"ids": [a, b], "kicker_count": 3, "max_items": 1, "pinned_ids": []}))
-    (run_dir / "edition-issue-results" / "batch-000.json").write_text(json.dumps(
-        {"subtitle": "Sub", "subtitle_alts": list("abcde"), "notes": [],
-         "clusters": [{**T, "cat": "A", "items": [_item(a)]}],
-         "benched": [{**_item(b), "cat": "A", "reason": "Regional"}]}))
-    path, _, st = apply_edit(run_dir, tmp_db, tmp_path / "out", images=False,
-                             now=datetime(2026, 11, 15, 9), pool_ids=[a, b],
-                             window_start_iso="2026-11-14T12:00:00")
-    assert "a.com/1" in path.read_text() and "a.com/2" not in path.read_text()
-    assert (st["stamped"], st["released"]) == (1, 1) and _pa(tmp_db, b)[0] is None

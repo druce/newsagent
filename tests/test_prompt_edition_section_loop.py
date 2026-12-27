@@ -177,6 +177,7 @@ def test_item_limit_text():
     t = item_limit_text(63, 50, [7, 9])
     assert "exactly 13" in t and "63" in t and "50" in t and "7, 9" in t
     assert "by hand" not in item_limit_text(63, 50, [])
+    assert "not to bench the story" in t  # a familiar kicker is not proof the story ran
 
 
 def test_only_issue_prompts_may_bench():

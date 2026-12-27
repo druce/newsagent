@@ -15,8 +15,10 @@ whole-issue agent (see skills/edition/SKILL.md):
     #   → dispatch one Opus agent per runs/<SID>/edition-draft-batches/batch-NNN
     .venv/bin/python -m lib.steps.edition --apply-drafts SID
     #   → writes the issue batch; dispatch one Opus agent on edition-issue-batches
-    .venv/bin/python -m lib.steps.edition --apply-edit SID
-    #   → out/edition-<stamp>.md + out/latest-edition.md, stamps published_at
+    .venv/bin/python -m lib.steps.edition --round2 SID [--port 8769] [--no-open]
+    #   → round 2 page: final pick from the finished items; Done saves + exits
+    .venv/bin/python -m lib.steps.edition --finish SID [--as-edited] [--no-images]
+    #   → out/editions/<stamp>/ + out/latest-edition.md, stamps published_at
 """
 from __future__ import annotations
 
@@ -32,10 +34,6 @@ from lib.appconfig import load_app_config
 from lib.curate import window_start
 from lib.db import init_db
 from lib.edition import (
-    ISSUE_BATCHES,
-    ISSUE_RESULTS,
-    apply_edit,
-    merge_duplicates,
     recent_kickers,
 )
 from lib.edition_draft import (
@@ -43,12 +41,13 @@ from lib.edition_draft import (
     build_draft_batches,
     build_issue_batch,
     hand_added_ids,
-    validate_issue_loop,
 )
 from lib.edition_session import build_edition_session
+from lib.finish import finish_issue
 from lib.prompts._edition_common import load_style_docs
-from lib.review_server import start_review_server
+from lib.review_server import ReviewApp, start_review_server
 from lib.round1 import Round1App, drafting_started
+from lib.round2 import Round2App
 from lib.sent_sync import sync_sent
 from lib.state import NewsletterAgentState, StepStatus
 
@@ -66,17 +65,6 @@ def _echo_sections(paths: list[Path]) -> None:
         md = p.with_suffix(".md")
         click.echo(f"  {p}  prompt {md} ({_kb(md)})  "
                    f"{len(meta['ids'])} items  {meta['cat']}")
-
-
-def _echo_render(path: Path, result: dict, img_stats: dict | None) -> None:
-    n = sum(len(c["items"]) for c in result["clusters"])
-    flags = sum(1 for c in result["clusters"] for it in c["items"] if it.get("flag"))
-    click.echo(f"Wrote {path} (and {_OUT / 'latest-edition.md'}): "
-               f"{len(result['clusters'])} clusters, {n} items, {flags} flagged.")
-    click.echo(f"Subtitle: {result['subtitle']}")
-    if img_stats:
-        click.echo(f"Images: {img_stats['with']}/{img_stats['total']} items "
-                   f"(missing ones are marked `- No image: reason`)")
 
 
 def _edition_meta(sid: str) -> dict:
@@ -127,6 +115,27 @@ def _prepare_drafts(sid: str, db_path: str) -> None:
     _echo_sections(paths)
 
 
+def _serve(app: ReviewApp, name: str, port: int | None, env: str, default: int,
+           open_browser: bool) -> dict | None:
+    """Serve a review page until Done; its result, or None when stopped without it."""
+    port = port if port is not None else int(os.environ.get(env, str(default)))
+    try:
+        server = start_review_server(app, port)
+    except OSError as exc:
+        raise click.ClickException(
+            f"port {port} is in use ({exc.strerror}): an earlier {name} page may be "
+            "still running — stop it, or pass --port")
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    click.echo(f"{name}: {url}  (press Done in the page)")
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        server.thread.join()
+    except KeyboardInterrupt:
+        pass
+    return server.applied_summary
+
+
 def _round1(sid: str, db_path: str, port: int | None, open_browser: bool) -> None:
     """Serve the round 1 page; block until the editor presses Done (or Ctrl-C)."""
     _require_select(sid, db_path)
@@ -135,23 +144,8 @@ def _round1(sid: str, db_path: str, port: int | None, open_browser: bool) -> Non
         raise click.ClickException(
             f"drafting already started for {sid}: re-run from select to change the "
             "story list")
-    port = port if port is not None else int(os.environ.get("ROUND1_PORT", str(_ROUND1_PORT)))
     app = Round1App(sid, db_path, run_dir, load_app_config().curation.min_rating)
-    try:
-        server = start_review_server(app, port)
-    except OSError as exc:
-        raise click.ClickException(
-            f"port {port} is in use ({exc.strerror}): an earlier --round1 may be "
-            "still running — stop it, or pass --port")
-    url = f"http://127.0.0.1:{server.server_address[1]}/"
-    click.echo(f"Round 1: {url}  (press Done in the page)")
-    if open_browser:
-        webbrowser.open(url)
-    try:
-        server.thread.join()
-    except KeyboardInterrupt:
-        pass
-    summary = server.applied_summary
+    summary = _serve(app, "Round 1", port, "ROUND1_PORT", _ROUND1_PORT, open_browser)
     if summary is None:
         click.echo("Round 1 stopped without Done; MMR list unchanged.")
         raise SystemExit(1)
@@ -186,48 +180,56 @@ def _apply_drafts(sid: str, db_path: str, now: datetime) -> None:
     click.echo(f"Issue batch: {issue}  prompt {md} ({_kb(md)})")
 
 
-def _apply_issue(sid: str, db_path: str, now: datetime, no_images: bool) -> None:
-    run_dir = _RUNS / sid
-    meta = _edition_meta(sid)
-    result_path = run_dir / ISSUE_RESULTS / "batch-000.json"
-    if not result_path.exists():
-        raise click.ClickException(f"no issue result at {result_path}")
-    batch = json.loads((run_dir / ISSUE_BATCHES / "batch-000.json").read_text())
-    result = json.loads(result_path.read_text())
-    errors, warnings = validate_issue_loop(result, batch)
-    if errors:
-        raise click.ClickException("issue result failed validation: " + "; ".join(errors))
-    cut_path = run_dir / "final-cut.json"  # the editor's round 1, when one was applied
-    if not cut_path.exists():
-        cut_path = run_dir / "mmr-cut.json"
-    cut = [r for r in (json.loads(cut_path.read_text()) if cut_path.exists() else [])
-           if r.get("pa_id") is not None]
-    state = NewsletterAgentState(session_id=sid, db_path=db_path).load_latest_from_db()
-    pool_ids = [int(h["pa_id"]) for h in (state.headline_data if state else [])
-                if h.get("pa_id") is not None]
+def _round2(sid: str, db_path: str, port: int | None, open_browser: bool) -> None:
+    """Serve the round 2 page; block until the editor presses Done (or Ctrl-C)."""
     try:
-        path, img_stats, stamped = apply_edit(
-            run_dir, db_path, _OUT, now=now, images=not no_images,
-            batches=ISSUE_BATCHES, results=ISSUE_RESULTS,
-            window_start_iso=meta["window_start_iso"], merge_notes=True,
-            pool_ids=pool_ids)
+        app = Round2App(sid, db_path, _RUNS / sid, load_app_config().curation.max_items)
     except ValueError as exc:
         raise click.ClickException(str(exc))
-    _echo_render(path, result, img_stats)
-    stamped = stamped or {"stamped": 0, "released": 0, "embedded": 0}
-    click.echo(f"Published: stamped {stamped['stamped']}, released {stamped['released']}, "
-               f"embedded {stamped['embedded']}.")
-    if any("by" in r for r in cut):
-        n_ed = sum(1 for r in cut if r.get("by") == "editor")
-        click.echo(f"Cut: {len(cut)} (MMR {len(cut) - n_ed}, editor {n_ed})")
-    else:
-        click.echo(f"Cut by MMR: {len(cut)}")
-    for b in result.get("benched") or []:
-        click.echo(f"  benched: {b['kicker']}: {b['summary']} ({b['reason']})")
-    _, dupe_notes = merge_duplicates(run_dir, result)
-    for note in (result.get("notes") or []) + dupe_notes:
+    if app.restarted:
+        click.echo("The issue edit changed since round 2 was last open: starting from the new one "
+                   "(earlier choices are in round2-old.json).")
+    for w in app.warnings:
+        click.echo(f"  warning: {w}")
+    summary = _serve(app, "Round 2", port, "ROUND2_PORT", _ROUND2_PORT, open_browser)
+    if summary is None:
+        click.echo("Round 2 stopped without Done; every change so far is saved.")
+        raise SystemExit(1)
+    click.echo(summary["message"])
+
+
+def _finish(sid: str, db_path: str, now: datetime, no_images: bool, as_edited: bool) -> None:
+    state = _require_select(sid, db_path)
+    try:
+        res = finish_issue(state, _RUNS / sid, db_path, _OUT, _edition_meta(sid)["window_start_iso"],
+                           now, images=not no_images, as_edited=as_edited)
+    except ValueError as exc:
+        raise click.ClickException(str(exc))
+    clusters = res["issue"]["clusters"]
+    items = {int(it["id"]): it for c in clusters for it in c["items"]}
+    name = lambda i: items[i]["kicker"] or items[i]["summary"]  # noqa: E731
+    click.echo(f"Wrote {res['path']} (and {_OUT / 'latest-edition.md'}): "
+               f"{len(clusters)} sections, {len(items)} stories.")
+    click.echo(f"Subtitle: {res['issue']['subtitle']}")
+    if res["missing_images"] is not None:
+        click.echo(f"Images: {len(items) - len(res['missing_images'])}/{len(items)} stories")
+        for i, reason in res["missing_images"].items():
+            click.echo(f"  no image: {name(i)} ({reason})")
+    st = res["stamped"]
+    click.echo(f"Published: stamped {st['stamped']}, released {st['released']}, "
+               f"embedded {st['embedded']}.")
+    click.echo(f"Automatic fixes: {res['fixes']}. "
+               f"Check notes: {sum(map(len, res['flags'].values()))}.")
+    for i, flags in res["flags"].items():
+        for f in flags:
+            click.echo(f"  check: {name(i)}: {f['text']}")
+    for t in res["title_flags"]:
+        click.echo(f"  check title: {t['title']}: {t['text']}")
+    for t in res["subtitle_flags"]:
+        click.echo(f"  check subtitle: {t}")
+    for note in res["notes"]:
         click.echo(f"  note: {note}")
-    for w in warnings:
+    for w in res["warnings"]:
         click.echo(f"  warning: {w}")
 
 
@@ -258,8 +260,9 @@ def _sync_sent(db_path: str, dump_path: Path | None, write: bool) -> None:
 
 
 _ROUND1_PORT = 8768
+_ROUND2_PORT = 8769
 
-_MODES = "--sync-sent, --prepare, --round1, --prepare-drafts, --apply-drafts, --apply-edit"
+_MODES = "--sync-sent, --prepare, --round1, --prepare-drafts, --apply-drafts, --round2, --finish"
 
 
 @click.command()
@@ -272,32 +275,35 @@ _MODES = "--sync-sent, --prepare, --round1, --prepare-drafts, --apply-drafts, --
 @click.option("--round1", "round1_sid", default=None, metavar="SID",
               help="After select: page to pick stories; blocks until Done.")
 @click.option("--port", default=None, type=int,
-              help="With --round1: port (default $ROUND1_PORT or 8768).")
+              help="With --round1/--round2: port (default $ROUND1_PORT or 8768, $ROUND2_PORT or 8769).")
 @click.option("--no-open", is_flag=True,
-              help="With --round1: don't open the browser.")
+              help="With --round1/--round2: don't open the browser.")
 @click.option("--prepare-drafts", "prepare_drafts_sid", default=None, metavar="SID",
               help="After select: write one draft-loop batch per section.")
 @click.option("--apply-drafts", "apply_drafts_sid", default=None, metavar="SID",
               help="Validate the draft results and write the whole-issue batch.")
-@click.option("--apply-edit", "apply_edit_sid", default=None, metavar="SID",
-              help="Validate the issue result, render out/edition-<stamp>.md, stamp "
-                   "published_at.")
+@click.option("--round2", "round2_sid", default=None, metavar="SID",
+              help="After the issue edit: page for the final pick; blocks until Done.")
+@click.option("--finish", "finish_sid", default=None, metavar="SID",
+              help="After round 2: automatic fixes, render out/editions/<stamp>/, stamp published_at.")
+@click.option("--as-edited", is_flag=True,
+              help="With --finish: skip round 2 and use the issue as the agents left it.")
 @click.option("--yes", is_flag=True, help="With --sync-sent: write the changes.")
 @click.option("--kickers", "kicker_count", default=3, show_default=True, type=int,
               help="Alternative kickers (and section title alts) per item.")
 @click.option("--since", default=None,
               help="Earliest session id (default: noon yesterday).")
 @click.option("--no-images", is_flag=True,
-              help="With --apply-edit: skip fetching a candidate image per item.")
+              help="With --finish: skip fetching a candidate image per item.")
 @click.option("--db", "db_path", default="newsletter_agent.db", show_default=True)
 def cli(sync_sent_flag: bool, sent_dump: Path | None, prepare: bool, round1_sid: str | None, port: int | None, no_open: bool,
         prepare_drafts_sid: str | None, apply_drafts_sid: str | None,
-        apply_edit_sid: str | None, yes: bool,
+        round2_sid: str | None, finish_sid: str | None, as_edited: bool, yes: bool,
         kicker_count: int, since: str | None,
         no_images: bool, db_path: str) -> None:
     """Draft the issue from published_articles picks (see skills/edition/SKILL.md)."""
     modes = [sync_sent_flag, prepare, bool(round1_sid), bool(prepare_drafts_sid), bool(apply_drafts_sid),
-             bool(apply_edit_sid)]
+             bool(round2_sid), bool(finish_sid)]
     if sum(modes) != 1:
         raise click.UsageError(f"pass exactly one of {_MODES}")
     if kicker_count < 1:
@@ -314,9 +320,11 @@ def cli(sync_sent_flag: bool, sent_dump: Path | None, prepare: bool, round1_sid:
         _prepare_drafts(prepare_drafts_sid, db_path)
     elif apply_drafts_sid:
         _apply_drafts(apply_drafts_sid, db_path, now)
+    elif round2_sid:
+        _round2(round2_sid, db_path, port, not no_open)
     else:
-        assert apply_edit_sid is not None
-        _apply_issue(apply_edit_sid, db_path, now, no_images)
+        assert finish_sid is not None
+        _finish(finish_sid, db_path, now, no_images, as_edited)
 
 
 if __name__ == "__main__":

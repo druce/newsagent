@@ -17,7 +17,7 @@ from typing import Callable
 from lib.curate import CurateError, create_article, update_article
 from lib.edition_draft import DRAFT_BATCHES, DRAFT_RESULTS, duplicate_shortlist
 from lib.embeddings import embed_texts
-from lib.review_server import ReviewApp, ReviewError, SavedChoices
+from lib.review_server import BASE_JS, ReviewApp, ReviewError, SavedChoices
 from lib.state import NewsletterAgentState
 from lib.utilities import _strip_no_content
 
@@ -131,25 +131,10 @@ h2 .n{color:#666;font-weight:normal;font-size:13px;margin-left:8px}
 """
 
 _JS = """
-const $ = (s, el) => (el || document).querySelector(s);
-const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
 const rows = () => $$('.row');
 const box = el => $(':scope > input', el);
 const pending = new Set();
 const VIEW = 'round1-view', LOW = 'round1-low';
-
-async function post(path, obj) {
-  const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'},
-                               body: JSON.stringify(obj)});
-  let j = {};
-  try { j = await r.json(); } catch (e) {}
-  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-  return j;
-}
-function fail(e) {
-  $('#err').textContent = e instanceof TypeError
-    ? 'Not saved: the page has lost its server. Restart it, then reload.' : e.message;
-}
 
 // Counts always cover the whole pool, whatever the view.
 function counts() {
@@ -297,7 +282,7 @@ def render_page(model: dict) -> str:
         '(<span id="nlow"></span>)</label><span class="grow"></span>'
         '<button id="add" type="button">+ Add story</button>'
         '<button id="done" type="button">Done</button><span id="err" role="alert"></span></header>'
-        + body + f"<script>{_JS}</script></body></html>")
+        + body + f"<script>{BASE_JS}{_JS}</script></body></html>")
 
 
 # ── app ──────────────────────────────────────────────────────────────────────

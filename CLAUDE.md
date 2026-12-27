@@ -71,7 +71,7 @@ Each engine accepts `reasoning_effort: int = 4` and maps it to provider-specific
 
 ## State and data storage
 
-- `newsletter_agent.db` — SQLite source of truth. Tables: `urls`, `articles`, `sites` (with `scrape_method`), `newsletters`, `agent_state`, `bsky_queue`, `published_articles`. Every step checkpoints to `agent_state` keyed by `(session_id, step_name)`. `bsky_queue` backs the share-to-Bluesky daemon (`url` UNIQUE → permanent dedup). `published_articles` is one row per URL (`url` UNIQUE) for every rated article: title, short_summary (one-liner), summary (bullets), site_name, cat, rating, `selected` (MMR pick), a `title+short_summary` embedding (selected rows only), `published_at`, `bsky_status/uri/error/attempts` and `x_status/id/error`, and `final_headline`/`final_order` (the story's link text and position in the sent beehiiv issue, written by `edition --sync-sent`). `lib.steps.bsky_share_v3` posts the sent issue (`final_headline` set, `published_at` in the last 36h) in issue order, one story every 300s, to Bluesky and to X via Buffer (`lib/buffer_api.py`, `BUFFER_API_KEY`/`BUFFER_CHANNEL_ID`); `bsky_share_v2` (session picks by rating, `short_summary` text) is deprecated; v1's 🦋 daemon still uses `bsky_queue`. Written by `select` (all rated rows, `published_at` NULL); `send` does not stamp (it only records a session's rows, unstamped, if `select` didn't). "Published" = `selected=1 AND published_at IS NOT NULL`, stamped by `newsagent:edition` at render and then corrected at the start of the next `/edition` by `edition --sync-sent` to what the sent beehiiv issues actually carried (cut-before-send rows cleared, stories added in beehiiv inserted as `manual=1`) — the only rows `crossdedupe` reads for cross-day story-level suppression. On a URL seen again later, an unpublished row is overwritten by the newer session; a published row stays frozen; `bsky_*`/`x_*` are never overwritten.
+- `newsletter_agent.db` — SQLite source of truth. Tables: `urls`, `articles`, `sites` (with `scrape_method`), `newsletters`, `agent_state`, `bsky_queue`, `published_articles`. Every step checkpoints to `agent_state` keyed by `(session_id, step_name)`. `bsky_queue` backs the share-to-Bluesky daemon (`url` UNIQUE → permanent dedup). `published_articles` is one row per URL (`url` UNIQUE) for every rated article: title, short_summary (one-liner), summary (bullets), site_name, cat, rating, `selected` (MMR pick), a `title+short_summary` embedding (selected rows only), `published_at`, `bsky_status/uri/error/attempts` and `x_status/id/error`, and `final_headline`/`final_order` (the story's link text and position in the sent beehiiv issue, written by `edition --sync-sent`). `lib.steps.bsky_share_v3` posts the sent issue (`final_headline` set, `published_at` in the last 36h) in issue order, one story every 300s, to Bluesky and to X via Buffer (`lib/buffer_api.py`, `BUFFER_API_KEY`/`BUFFER_CHANNEL_ID`); `bsky_share_v2` (session picks by rating, `short_summary` text) is deprecated; v1's 🦋 daemon still uses `bsky_queue`. Written by `select` (all rated rows, `published_at` NULL); `send` does not stamp (it only records a session's rows, unstamped, if `select` didn't). "Published" = `selected=1 AND published_at IS NOT NULL`, stamped by `edition --finish` from the round 2 list and then corrected at the start of the next `/edition` by `edition --sync-sent` to what the sent beehiiv issues actually carried (cut-before-send rows cleared, stories added in beehiiv inserted as `manual=1`) — the only rows `crossdedupe` reads for cross-day story-level suppression. On a URL seen again later, an unpublished row is overwritten by the newer session; a published row stays frozen; `bsky_*`/`x_*` are never overwritten.
 - `config.yaml` — systemwide operator settings (loaded by `lib/appconfig.py`).
   Currently `blocked_domains`: domains (and their subdomains) dropped at
   gather time (initial URL) and again at download time after redirects
@@ -92,6 +92,11 @@ Each engine accepts `reasoning_effort: int = 4` and maps it to provider-specific
   `HHMMSS` is the session's start time (parsed from the session id), so the 07:00 and
   18:00 runs of a day get separate files and re-running a step overwrites in place.
 - `out/YYYY-MM-DD-HHMMSS_short.html` — rated-digest bullets written by `rate` (+ `out/latest_short.html` symlink).
+- `out/editions/<stamp>/` — one folder per issue: `issue.md` (what was imported to beehiiv;
+  `out/latest-edition.md` links to it), `round1.json`, `issue-edit.json`, `issue-final.json`,
+  `fixes.json`. Kept for review and debugging; `gc` never touches `out/`. Issues before
+  2026-12-27 are `out/edition-<stamp>.md`; `recent_kickers` reads both. `lib/issue_lint.py`
+  (automatic fixes, leftover flags) shares `lib/check.py`'s rules with `/check`.
 - `out/bsky-YYYY-MM-DD-HHMMSS.html` — Bluesky digest (+ `out/latest-bsky.html`). No session to
   anchor to, so this stamp is wall-clock at write time: each render is a new file.
 
@@ -128,11 +133,14 @@ tools/claude-gui.sh                    # claude session connected to the GUI's c
 
 # Issue draft from every rated story since noon yesterday (house style, docs/style/): /newsagent:edition
 # --prepare (synthetic edition-<stamp> session) → cluster → select --no-record
-# (k = config.yaml curation.preselect) → --round1 SID (editor picks stories) → --prepare-drafts SID (agents) → --apply-drafts SID (issue agent) → --apply-edit SID
-# (renders + stamps published_at) → newsagent:finalize edition.
+# (k = config.yaml curation.preselect) → --round1 SID (editor picks stories) → --prepare-drafts SID (agents) → --apply-drafts SID (issue agent; benches down to
+# curation.max_items) → --round2 SID (final pick from finished items) → --finish SID (style fixes,
+# out/editions/<stamp>/, stamps published_at) → newsagent:finalize edition.
 .venv/bin/python -m lib.steps.edition --sync-sent [--yes]   # step 0: published_at := sent issues (dump via Chrome)
 .venv/bin/python -m lib.steps.edition --prepare [--kickers N]
 .venv/bin/python -m lib.steps.edition --round1 SID   # http://127.0.0.1:8768/ — pick stories; saves every click, Done continues
+.venv/bin/python -m lib.steps.edition --round2 SID   # http://127.0.0.1:8769/ — final pick, kickers, titles; Done writes issue-final.json
+.venv/bin/python -m lib.steps.edition --finish SID [--as-edited]   # render + stamp; --as-edited skips round 2
 
 # Install (Playwright browser is a separate step)
 .venv/bin/pip install -e ".[dev]"

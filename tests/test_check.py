@@ -475,3 +475,16 @@ def test_cli_site_sql(tmp_path):
     db = _sites_db(tmp_path, [])
     r = CliRunner().invoke(cli, ["--site-sql", "www.foo.com", "Foo", "--db", db])
     assert r.exit_code == 0 and "INSERT INTO sites (domain, name) VALUES ('foo.com', 'Foo');" in r.output
+
+
+def test_number_rule_ignores_millions_and_billions():
+    s = "Nvidia ships 4 million chips, 2 billion parts and 3 racks to a new buyer in rural Ohio this week"
+    assert [f["old"] for f in by_kind(mech(s), "number")] == ["3 racks"]
+
+
+def test_name_variant_ignores_one_summary_comparing_versions():
+    from lib.check import _name_variants
+    one = [{"n": 1, "summary": "xAI says Grok 4.8 beats Grok 4.7 on every test"}]
+    assert _name_variants(one) == []
+    two = [*one, {"n": 2, "summary": "Musk demos Grok 4.7 on stage"}]
+    assert [(f["item"], f["old"]) for f in _name_variants(two)] == [(1, "Grok 4.8")]
